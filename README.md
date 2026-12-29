@@ -32,16 +32,18 @@
 
 ## Быстрый старт
 
-### Вариант 1: Установка одной командой с GitHub
-Замените `<USER>/<REPO>` на адрес вашего репозитория (или укажите `AGH_STACK_REPO`):
+### Вариант 1: Установка одной командой с GitHub (рекомендуется)
+Скрипт автоматически скачает все модули напрямую с `raw.githubusercontent.com` по IPv4 (без зависимости от `git`):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/install.sh | sudo bash
+curl -4 -fsSL https://raw.githubusercontent.com/VladSemechko/diplomadguard/main/install.sh | sudo bash
 ```
+
+> При использовании форка можно переопределить источник переменных `AGH_RAW_BASE`, `AGH_STACK_REPO` и `AGH_STACK_BRANCH`.
 
 ### Вариант 2: Локальный запуск из клонированного репозитория
 ```bash
-git clone https://github.com/<USER>/<REPO>.git
-cd <REPO>
+git clone https://github.com/VladSemechko/diplomadguard.git
+cd diplomadguard
 sudo bash install.sh
 ```
 
