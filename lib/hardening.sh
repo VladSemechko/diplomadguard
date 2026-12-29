@@ -8,27 +8,34 @@ if [[ -n "${_AGH_HARDENING_LOADED:-}" ]]; then
 fi
 _AGH_HARDENING_LOADED=1
 
-# --- Переключение APT-зеркала Ubuntu на mirror.yandex.ru (22.04 и 24.04) ---
+# --- Переключение APT-зеркала Ubuntu на рабочее зеркало (22.04 / 24.04 / 26.04) ---
 switch_apt_to_yandex_mirror() {
+    local mirror_url="${APT_MIRROR_URL:-}"
+    if [[ -z "$mirror_url" ]]; then
+        mirror_url="$(pick_working_apt_mirror 2>/dev/null || echo "https://mirror.yandex.ru/ubuntu")"
+    fi
+    local codename
+    codename="$(detect_ubuntu_codename)"
+
     local changed=0
     if [[ -f /etc/apt/sources.list ]] && grep -qE '(archive|security)\.ubuntu\.com' /etc/apt/sources.list; then
         cp /etc/apt/sources.list /etc/apt/sources.list.agh.bak
-        sed -i -E 's#https?://([a-z]{2}\.)?(archive|security)\.ubuntu\.com/ubuntu#https://mirror.yandex.ru/ubuntu#g' /etc/apt/sources.list
+        sed -i -E "s#https?://([a-z]{2}\.)?(archive|security)\.ubuntu\.com/ubuntu#${mirror_url}#g" /etc/apt/sources.list
         changed=1
     fi
     if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]] && grep -qE '(archive|security)\.ubuntu\.com' /etc/apt/sources.list.d/ubuntu.sources; then
         cp /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources.agh.bak
-        sed -i -E 's#https?://([a-z]{2}\.)?(archive|security)\.ubuntu\.com/ubuntu#https://mirror.yandex.ru/ubuntu#g' /etc/apt/sources.list.d/ubuntu.sources
+        sed -i -E "s#https?://([a-z]{2}\.)?(archive|security)\.ubuntu\.com/ubuntu#${mirror_url}#g" /etc/apt/sources.list.d/ubuntu.sources
         changed=1
     fi
     if (( changed == 1 )); then
-        log_ok "Репозитории Ubuntu переключены на https://mirror.yandex.ru/ubuntu (бэкап *.agh.bak)."
+        log_ok "Репозитории Ubuntu переключены на ${mirror_url} (бэкап *.agh.bak)."
     fi
 
     # Если мешает зависающий репозиторий download.docker.com, отключаем его на время обновления
     if [[ -f /etc/apt/sources.list.d/docker.list ]]; then
         if ! curl -4 -fsS -o /dev/null --connect-timeout 3 --max-time 5 \
-            "https://download.docker.com/linux/ubuntu/dists/jammy/InRelease" 2>/dev/null; then
+            "https://download.docker.com/linux/ubuntu/dists/${codename}/InRelease" 2>/dev/null; then
             mv /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.list.agh.bak
             log_warn "Временно отключён недоступный docker.list (-> docker.list.agh.bak)."
         fi

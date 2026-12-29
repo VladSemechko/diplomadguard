@@ -111,15 +111,28 @@ issue_letsencrypt_cert() {
     sleep 2
 
     log_info "Запрашиваю SSL-сертификат Let's Encrypt для ${domain} (--webroot)..."
-    if ! certbot certonly --webroot \
-        -w "${STACK_DIR}/nginx/acme-webroot" \
-        -d "$domain" \
-        --email "$email" \
-        --agree-tos \
-        --non-interactive \
-        --no-eff-email; then
-        log_error "Не удалось выпустить сертификат Let's Encrypt для ${domain}."
-        log_error "Проверьте A-запись домена и доступность порта 80 из интернета."
+    local attempt=1 max_attempts=3 cert_ok=0
+    while (( attempt <= max_attempts )); do
+        if certbot certonly --webroot \
+            -w "${STACK_DIR}/nginx/acme-webroot" \
+            -d "$domain" \
+            --email "$email" \
+            --agree-tos \
+            --non-interactive \
+            --no-eff-email; then
+            cert_ok=1
+            break
+        fi
+        if (( attempt < max_attempts )); then
+            log_warn "Попытка ${attempt}/${max_attempts} выпуска Let's Encrypt не удалась (возможен сетевой сбой/ТСПУ). Повтор через 5с..."
+            sleep 5
+        fi
+        attempt=$((attempt + 1))
+    done
+
+    if (( cert_ok == 0 )); then
+        log_error "Не удалось выпустить сертификат Let's Encrypt для ${domain} после ${max_attempts} попыток."
+        log_error "Проверьте A-запись домена, открытый порт 80 и доступность acme-v02.api.letsencrypt.org."
         return 1
     fi
 

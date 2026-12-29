@@ -259,33 +259,66 @@ probe_endpoint() {
     return 1
 }
 
-# --- Предполётная проверка сети под выбранные параметры установки ---
+# --- Кодовое имя Ubuntu (22.04 jammy, 24.04 noble, 26.04 ...) ---
+detect_ubuntu_codename() {
+    local code=""
+    if [[ -r /etc/os-release ]]; then
+        code="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
+    fi
+    echo "${code:-jammy}"
+}
+
+# --- Подбор первого рабочего российского зеркала Ubuntu APT ---
+pick_working_apt_mirror() {
+    local codename
+    codename="$(detect_ubuntu_codename)"
+    local -a mirrors=(
+        "https://mirror.yandex.ru/ubuntu"
+        "https://mirror.timeweb.ru/ubuntu"
+        "http://ru.archive.ubuntu.com/ubuntu"
+    )
+    local m
+    for m in "${mirrors[@]}"; do
+        if curl -4 -fsS -o /dev/null --connect-timeout 3 --max-time 6 "${m}/dists/${codename}/InRelease" 2>/dev/null; then
+            echo "$m"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# --- Предполётная проверка сети и автопереключение на зеркала при сбоях ---
 preflight_network_check() {
     if ! command -v curl >/dev/null 2>&1; then
         log_warn "curl ещё не установлен — пропускаю предполётную проверку сети."
         return 0
     fi
 
+    local codename
+    codename="$(detect_ubuntu_codename)"
+
     while true; do
-        log_step "[0/7] Предполётная проверка сети (доступность репозиториев и сервисов)"
+        log_step "[0/7] Предполётная проверка сети (Ubuntu: ${codename})"
         local fails=0
-        local need_ru_mirrors=0
+        local apt_failed=0
+        local docker_apt_failed=0
+        local dockerhub_failed=0
         local bad_foreign_upstreams=0
         local acme_failed=0
 
         if ! probe_endpoint "Ubuntu APT (archive.ubuntu.com)" \
-            "http://archive.ubuntu.com/ubuntu/dists/jammy/InRelease" \
+            "http://archive.ubuntu.com/ubuntu/dists/${codename}/InRelease" \
             "шаг [1/7] (пакеты ОС)"; then
             fails=$((fails + 1))
-            need_ru_mirrors=1
+            apt_failed=1
         fi
 
         if ! command -v docker >/dev/null 2>&1 || [[ -f /etc/apt/sources.list.d/docker.list ]]; then
             if ! probe_endpoint "Docker APT (download.docker.com)" \
-                "https://download.docker.com/linux/ubuntu/dists/jammy/InRelease" \
+                "https://download.docker.com/linux/ubuntu/dists/${codename}/InRelease" \
                 "шаги [1/7] и [4/7]"; then
                 fails=$((fails + 1))
-                need_ru_mirrors=1
+                docker_apt_failed=1
             fi
         fi
 
@@ -293,7 +326,7 @@ preflight_network_check() {
             "https://registry-1.docker.io/v2/" \
             "шаг [6/7] (загрузка образов)"; then
             fails=$((fails + 1))
-            need_ru_mirrors=1
+            dockerhub_failed=1
         fi
 
         if [[ "${SSL_MODE:-}" == "letsencrypt" ]]; then
@@ -357,63 +390,83 @@ preflight_network_check() {
         fi
 
         echo ""
-        log_warn "Обнаружено проблемных адресов: ${fails}."
+        local auto_fixed=0
+        local unfixed_critical=0
 
-        local ru_mirrors_ok=0
-        if (( need_ru_mirrors == 1 )); then
-            echo ""
-            log_info "Проверяю доступность российских зеркал (APT + Docker Hub)..."
-            local m_ok=0
-            probe_endpoint "RU Mirror: Yandex APT" \
-                "https://mirror.yandex.ru/ubuntu/dists/jammy/InRelease" \
-                "замена archive.ubuntu.com" && m_ok=$((m_ok + 1)) || true
-            probe_endpoint "RU Mirror: Timeweb Docker Hub" \
-                "https://dockerhub.timeweb.cloud/v2/" \
-                "замена registry-1.docker.io" && m_ok=$((m_ok + 1)) || true
-            if (( m_ok >= 1 )); then
-                ru_mirrors_ok=1
+        # Автоматическое переключение на рабочие российские зеркала (без лишних вопросов)
+        if (( apt_failed == 1 || docker_apt_failed == 1 || dockerhub_failed == 1 )); then
+            log_warn "Официальные источники недоступны — автоматически подбираю российские зеркала..."
+            USE_RU_MIRRORS="true"
+            set_env_var "$STACK_ENV" "USE_RU_MIRRORS" "true"
+
+            if (( apt_failed == 1 )); then
+                local chosen_apt=""
+                if chosen_apt="$(pick_working_apt_mirror)"; then
+                    APT_MIRROR_URL="$chosen_apt"
+                    set_env_var "$STACK_ENV" "APT_MIRROR_URL" "$APT_MIRROR_URL"
+                    log_ok "APT автоматически переключён на зеркало: ${APT_MIRROR_URL}"
+                    auto_fixed=1
+                else
+                    log_error "Ни одно резервное зеркало Ubuntu APT не ответило!"
+                    unfixed_critical=1
+                fi
+            fi
+
+            if (( dockerhub_failed == 1 )); then
+                local dh_ok=0
+                probe_endpoint "RU Mirror: Timeweb Docker Hub" \
+                    "https://dockerhub.timeweb.cloud/v2/" \
+                    "замена registry-1.docker.io" && dh_ok=1 || true
+                probe_endpoint "RU Mirror: GitVerse Docker Hub" \
+                    "https://dh-mirror.gitverse.ru/v2/" \
+                    "замена registry-1.docker.io" && dh_ok=1 || true
+                probe_endpoint "RU Mirror: GCR Mirror" \
+                    "https://mirror.gcr.io/v2/" \
+                    "замена registry-1.docker.io" && dh_ok=1 || true
+                if (( dh_ok == 1 )); then
+                    log_ok "Docker Hub автоматически настроен на пул рабочих зеркал (timeweb / gitverse / gcr)."
+                    auto_fixed=1
+                else
+                    log_error "Ни одно зеркало Docker Hub не ответило!"
+                    unfixed_critical=1
+                fi
+            fi
+
+            if (( docker_apt_failed == 1 )); then
+                log_ok "При недоступности download.docker.com Docker будет установлен из зеркала Ubuntu (docker.io + docker-compose-v2)."
+                auto_fixed=1
             fi
         fi
 
-        echo ""
-        echo -e "${C_YELLOW}Рекомендации:${C_NC}"
-        if (( ru_mirrors_ok == 1 )); then
-            echo "  • Выберите [M] ниже, чтобы автоматически переключить APT на mirror.yandex.ru"
-            echo "    и Docker Hub на зеркала (timeweb / gitverse / gcr)."
-        fi
         if (( bad_foreign_upstreams == 1 )); then
-            echo "  • Недоступные зарубежные апстримы (Cloudflare/Quad9/AdGuard) при выборе [M]"
-            echo "    будут заменены на Яндекс DNS (common.dot.dns.yandex.net + safe.dot.dns.yandex.net)."
+            SELECTED_UPSTREAMS="yandex_common,yandex_safe"
+            set_env_var "$STACK_ENV" "SELECTED_UPSTREAMS" "$SELECTED_UPSTREAMS"
+            log_warn "Недоступные зарубежные апстримы автоматически заменены на Яндекс DNS (common + safe)."
+            auto_fixed=1
         fi
+
         if (( acme_failed == 1 )); then
-            echo "  • Let's Encrypt (acme-v02.api.letsencrypt.org) недоступен напрямую —"
-            echo "    понадобится либо прокси, либо готовый сертификат (.crt/.key), либо зарубежный VPS."
+            log_warn "Let's Encrypt (acme-v02.api.letsencrypt.org) сейчас не ответил."
+            log_warn "В шаге [5/7] будет выполнено 3 попытки выпуска сертификата; если ТСПУ не пропустит — используйте свой сертификат (.crt/.key)."
+            unfixed_critical=1
         fi
+
+        # Если всё проблемное автоматически решено зеркалами — идём дальше без паузы!
+        if (( unfixed_critical == 0 && auto_fixed == 1 )); then
+            echo ""
+            log_ok "Обход недоступных источников настроен автоматически — продолжаю установку."
+            return 0
+        fi
+
         echo ""
-        if (( ru_mirrors_ok == 1 || bad_foreign_upstreams == 1 )); then
-            echo -e "  ${C_GREEN}[M]${C_NC} Включить российские зеркала / Яндекс-апстримы автоматически и продолжить"
-        fi
         echo -e "  ${C_YELLOW}[R]${C_NC} Повторить проверку сети"
-        echo -e "  ${C_YELLOW}[C]${C_NC} Продолжить установку на свой риск"
+        echo -e "  ${C_YELLOW}[C]${C_NC} Продолжить установку (в шаге [5/7] будут повторы)"
         echo -e "  ${C_YELLOW}[Q]${C_NC} Прервать установку"
         local pchoice=""
-        local default_choice="R"
-        (( ru_mirrors_ok == 1 || bad_foreign_upstreams == 1 )) && default_choice="M"
-        read -rp "Выберите действие [${default_choice}]: " pchoice || die "Ввод прерван."
-        case "${pchoice:-$default_choice}" in
-            [MmЬь])
-                USE_RU_MIRRORS="true"
-                set_env_var "$STACK_ENV" "USE_RU_MIRRORS" "true"
-                if (( bad_foreign_upstreams == 1 )); then
-                    SELECTED_UPSTREAMS="yandex_common,yandex_safe"
-                    set_env_var "$STACK_ENV" "SELECTED_UPSTREAMS" "$SELECTED_UPSTREAMS"
-                    log_ok "Апстримы переключены на Яндекс DNS (common + safe)."
-                fi
-                log_ok "Российские зеркала включены (APT: mirror.yandex.ru, Docker Hub: timeweb/gitverse/gcr)."
-                return 0
-                ;;
+        read -rp "Выберите действие [C]: " pchoice || die "Ввод прерван."
+        case "${pchoice:-C}" in
             [RrКк]) continue ;;
-            [CcСс]) log_warn "Продолжаю установку несмотря на проблемы с сетью."; return 0 ;;
+            [CcСс]) log_warn "Продолжаю установку."; return 0 ;;
             [QqЙй]) die "Установка прервана после предполётной проверки сети." ;;
             *) log_warn "Неизвестный выбор, повторяем проверку..." ;;
         esac
