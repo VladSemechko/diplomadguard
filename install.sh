@@ -14,6 +14,7 @@ set -euo pipefail
 # Адрес репозитория для автоматической докачки модулей при запуске через curl | bash
 AGH_STACK_REPO="${AGH_STACK_REPO:-https://github.com/VladSemechko/diplomadguard.git}"
 AGH_STACK_BRANCH="${AGH_STACK_BRANCH:-main}"
+AGH_RAW_BASE="${AGH_RAW_BASE:-https://raw.githubusercontent.com/VladSemechko/diplomadguard/${AGH_STACK_BRANCH}}"
 STACK_DIR="${STACK_DIR:-/opt/adguard-stack}"
 
 # --- Минимальная предпроверка до загрузки модулей ---
@@ -42,16 +43,48 @@ bootstrap_stack_files() {
             cp -r "${script_dir}/lib" "${script_dir}/panel" "${script_dir}/install.sh" "${script_dir}/uninstall.sh" "$STACK_DIR/"
         fi
     else
-        echo "[INFO] Загружаю модули проекта из ${AGH_STACK_REPO} (ветка ${AGH_STACK_BRANCH})..."
-        if ! command -v git >/dev/null 2>&1; then
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq && apt-get install -y -qq git ca-certificates
+        echo "[INFO] Загружаю модули проекта напрямую с ${AGH_RAW_BASE} (IPv4)..."
+        mkdir -p "${STACK_DIR}/lib" "${STACK_DIR}/panel"
+        local -a raw_files=(
+            "install.sh"
+            "uninstall.sh"
+            "lib/common.sh"
+            "lib/hardening.sh"
+            "lib/docker_stack.sh"
+            "lib/ssl.sh"
+            "lib/adguard_api.sh"
+            "lib/adguard_init.sh"
+            "lib/sync.sh"
+            "lib/backup.sh"
+            "panel/agh-panel.sh"
+            "panel/ui.sh"
+            "panel/dashboard.sh"
+            "panel/querylog.sh"
+            "panel/settings.sh"
+            "panel/web_toggle.sh"
+            "panel/nodes.sh"
+        )
+        local rel dl_ok=true
+        for rel in "${raw_files[@]}"; do
+            if ! curl -4 -fsSL --retry 2 --max-time 20 "${AGH_RAW_BASE}/${rel}" -o "${STACK_DIR}/${rel}"; then
+                dl_ok=false
+                echo "[WARN] Не удалось скачать ${rel} с ${AGH_RAW_BASE}" >&2
+                break
+            fi
+        done
+
+        if [[ "$dl_ok" != "true" ]]; then
+            echo "[INFO] Пробую резервную загрузку через git clone (${AGH_STACK_REPO})..."
+            if ! command -v git >/dev/null 2>&1; then
+                export DEBIAN_FRONTEND=noninteractive
+                apt-get update -qq && apt-get install -y -qq git ca-certificates
+            fi
+            local tmp_clone
+            tmp_clone="$(mktemp -d)"
+            git clone --depth 1 --branch "$AGH_STACK_BRANCH" "$AGH_STACK_REPO" "$tmp_clone"
+            cp -r "${tmp_clone}/lib" "${tmp_clone}/panel" "${tmp_clone}/install.sh" "${tmp_clone}/uninstall.sh" "$STACK_DIR/"
+            rm -rf "$tmp_clone"
         fi
-        local tmp_clone
-        tmp_clone="$(mktemp -d)"
-        git clone --depth 1 --branch "$AGH_STACK_BRANCH" "$AGH_STACK_REPO" "$tmp_clone"
-        cp -r "${tmp_clone}/lib" "${tmp_clone}/panel" "${tmp_clone}/install.sh" "${tmp_clone}/uninstall.sh" "$STACK_DIR/"
-        rm -rf "$tmp_clone"
     fi
 
     chmod +x "${STACK_DIR}/install.sh" "${STACK_DIR}/uninstall.sh" "${STACK_DIR}/panel/agh-panel.sh"
