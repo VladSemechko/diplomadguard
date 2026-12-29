@@ -153,11 +153,16 @@ collect_parameters() {
                 continue
             fi
 
-            # Проверка DNS-записи (через dig или встроенный getent)
+            # Проверка DNS-записи (сначала Яндекс 77.88.8.8, затем системный DNS и 1.1.1.1)
             local resolved_ip=""
             if command -v dig >/dev/null 2>&1; then
-                resolved_ip="$(dig +short "$DOMAIN_NAME" @1.1.1.1 2>/dev/null | grep -E '^[0-9.]+$' | tail -1 || true)"
-            else
+                local dns_srv
+                for dns_srv in 77.88.8.8 1.1.1.1; do
+                    resolved_ip="$(dig +short +time=2 +tries=1 "$DOMAIN_NAME" "@${dns_srv}" 2>/dev/null | grep -E '^[0-9.]+$' | tail -1 || true)"
+                    [[ -n "$resolved_ip" ]] && break
+                done
+            fi
+            if [[ -z "$resolved_ip" ]]; then
                 resolved_ip="$(getent ahostsv4 "$DOMAIN_NAME" 2>/dev/null | awk '{print $1; exit}' || true)"
             fi
             if [[ -z "$resolved_ip" ]]; then
