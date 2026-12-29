@@ -187,6 +187,7 @@ run_verified_step() {
     local title="$1"
     local action_fn="$2"
     local verify_fn="$3"
+    local hint_text="${4:-}"
 
     while true; do
         log_step "$title"
@@ -212,6 +213,11 @@ run_verified_step() {
         fi
 
         log_error "Проверка этапа не пройдена: $title (action_rc=${action_rc}, verify_rc=${verify_rc})"
+        if [[ -n "$hint_text" ]]; then
+            echo ""
+            echo -e "${C_YELLOW}Что проверить и как исправить:${C_NC}"
+            echo -e "$hint_text"
+        fi
         echo ""
         echo -e "  ${C_YELLOW}[R]${C_NC} Повторить этот этап"
         echo -e "  ${C_YELLOW}[S]${C_NC} Продолжить на свой риск (пропустить проверку)"
@@ -223,6 +229,129 @@ run_verified_step() {
             [SsЫы]) log_warn "Этап продолжен без подтверждения проверки."; return 0 ;;
             [QqЙй]) die "Установка прервана администратором на этапе: $title" ;;
             *) log_warn "Неизвестный выбор, повторяем этап..." ;;
+        esac
+    done
+}
+
+# --- Быстрая проверка доступности одного URL (IPv4 + диагностика TCP/TLS) ---
+# Выводит статус и возвращает 0, если получен любой HTTP-ответ (>000)
+probe_endpoint() {
+    local label="$1"
+    local url="$2"
+    local impact="$3"
+    local raw code tcp tls tot
+
+    raw="$(curl -4 -sS -o /dev/null --connect-timeout 4 --max-time 8 \
+        -w '%{http_code} %{time_connect} %{time_appconnect} %{time_total}' \
+        "$url" 2>/dev/null || true)"
+    IFS=' ' read -r code tcp tls tot <<< "${raw:-000 0 0 0}"
+
+    if [[ "$code" != "000" && -n "$code" ]]; then
+        printf "  ${C_GREEN}[ OK ]${C_NC} %-34s HTTP=%-3s (${tot}s)\n" "$label" "$code"
+        return 0
+    fi
+
+    if [[ "$url" == https://* && "$tcp" != "0.000000" && "$tcp" != "0" && ( "$tls" == "0.000000" || "$tls" == "0" ) ]]; then
+        printf "  ${C_RED}[FAIL]${C_NC} %-34s TCP ок (%ss), но TLS завис/сброшен (ТСПУ/DPI или MTU) -> %s\n" "$label" "$tcp" "$impact"
+    else
+        printf "  ${C_RED}[FAIL]${C_NC} %-34s недоступен (timeout/reset) -> %s\n" "$label" "$impact"
+    fi
+    return 1
+}
+
+# --- Предполётная проверка сети под выбранные параметры установки ---
+preflight_network_check() {
+    if ! command -v curl >/dev/null 2>&1; then
+        log_warn "curl ещё не установлен — пропускаю предполётную проверку сети."
+        return 0
+    fi
+
+    while true; do
+        log_step "[0/7] Предполётная проверка сети (доступность репозиториев и сервисов)"
+        local fails=0
+
+        probe_endpoint "Ubuntu APT (archive.ubuntu.com)" \
+            "http://archive.ubuntu.com/ubuntu/dists/jammy/InRelease" \
+            "шаг [1/7] (пакеты ОС)" || fails=$((fails + 1))
+
+        if ! command -v docker >/dev/null 2>&1 || [[ -f /etc/apt/sources.list.d/docker.list ]]; then
+            probe_endpoint "Docker APT (download.docker.com)" \
+                "https://download.docker.com/linux/ubuntu/dists/jammy/InRelease" \
+                "шаги [1/7] и [4/7]" || fails=$((fails + 1))
+        fi
+
+        probe_endpoint "Docker Hub (registry-1.docker.io)" \
+            "https://registry-1.docker.io/v2/" \
+            "шаг [6/7] (загрузка образов)" || fails=$((fails + 1))
+
+        if [[ "${SSL_MODE:-}" == "letsencrypt" ]]; then
+            probe_endpoint "Let's Encrypt ACME" \
+                "https://acme-v02.api.letsencrypt.org/directory" \
+                "шаг [5/7] (выпуск SSL)" || fails=$((fails + 1))
+        fi
+
+        local -a ups=()
+        IFS=',' read -r -a ups <<< "${SELECTED_UPSTREAMS:-yandex_common}"
+        local up
+        for up in "${ups[@]}"; do
+            case "$up" in
+                yandex_common)
+                    probe_endpoint "Upstream: Яндекс DNS (DoH)" \
+                        "https://common.dot.dns.yandex.net/dns-query" \
+                        "резолвинг в шаге [7/7]" || fails=$((fails + 1))
+                    ;;
+                yandex_safe)
+                    probe_endpoint "Upstream: Яндекс Безопасный" \
+                        "https://safe.dot.dns.yandex.net/dns-query" \
+                        "резолвинг в шаге [7/7]" || fails=$((fails + 1))
+                    ;;
+                quad9)
+                    probe_endpoint "Upstream: Quad9 (DoH)" \
+                        "https://dns.quad9.net/dns-query" \
+                        "резолвинг в шаге [7/7]" || fails=$((fails + 1))
+                    ;;
+                cloudflare)
+                    probe_endpoint "Upstream: Cloudflare (DoH)" \
+                        "https://dns.cloudflare.com/dns-query" \
+                        "резолвинг в шаге [7/7]" || fails=$((fails + 1))
+                    ;;
+                adguard)
+                    probe_endpoint "Upstream: AdGuard DNS (DoH)" \
+                        "https://dns.adguard-dns.com/dns-query" \
+                        "резолвинг в шаге [7/7]" || fails=$((fails + 1))
+                    ;;
+            esac
+        done
+
+        probe_endpoint "Blocklists (adguardteam.github.io)" \
+            "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt" \
+            "шаг [7/7] (списки фильтрации)" || fails=$((fails + 1))
+
+        if (( fails == 0 )); then
+            log_ok "Все необходимые внешние сервисы доступны."
+            return 0
+        fi
+
+        echo ""
+        log_warn "Обнаружено проблемных адресов: ${fails}. Установка может зависнуть или упасть."
+        echo -e "${C_YELLOW}Рекомендации:${C_NC}"
+        echo "  • Если TCP проходит, а TLS/HTTP висит: проверьте MTU на интерфейсе (ping -M do -s 1472 1.1.1.1),"
+        echo "    возможную фильтрацию ТСПУ/провайдера или смените локацию/тариф VPS."
+        echo "  • Если недоступен Docker Hub — настройте mirror в /etc/docker/daemon.json или прокси."
+        echo "  • Если недоступен Let's Encrypt — выберите свой сертификат (.crt/.key) или другой VPS."
+        echo "  • Если недоступен Cloudflare/Quad9 — оставьте только Яндекс DNS (common.dot.dns.yandex.net)."
+        echo "  • Если тормозит APT — смените зеркало Ubuntu (например, на mirror.yandex.ru/ubuntu)."
+        echo ""
+        echo -e "  ${C_YELLOW}[R]${C_NC} Повторить проверку сети"
+        echo -e "  ${C_YELLOW}[C]${C_NC} Продолжить установку на свой риск"
+        echo -e "  ${C_YELLOW}[Q]${C_NC} Прервать установку"
+        local pchoice=""
+        read -rp "Выберите действие [R/c/q]: " pchoice || die "Ввод прерван."
+        case "${pchoice:-R}" in
+            [RrКк]) continue ;;
+            [CcСс]) log_warn "Продолжаю установку несмотря на проблемы с сетью."; return 0 ;;
+            [QqЙй]) die "Установка прервана после предполётной проверки сети." ;;
+            *) log_warn "Неизвестный выбор, повторяем проверку..." ;;
         esac
     done
 }

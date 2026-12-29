@@ -492,14 +492,20 @@ main() {
 
     collect_parameters
     persist_stack_config
+    preflight_network_check
 
-    run_verified_step "[1/7] Обновление системы и установка базовых утилит"       step_install_packages        verify_install_packages
+    run_verified_step "[1/7] Обновление системы и установка базовых утилит"       step_install_packages        verify_install_packages \
+        "  • Проверьте интернет, DNS (/etc/resolv.conf) и MTU интерфейса.\n  • Если висит старый docker.list: mv /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.list.bak\n  • Если режется archive.ubuntu.com: переключите /etc/apt/sources.list на зеркало (например, mirror.yandex.ru/ubuntu)."
     run_verified_step "[2/7] Освобождение порта 53 (systemd-resolved)"             step_free_port_53            verify_free_port_53
     run_verified_step "[3/7] Защита ОС (SSH, UFW, Fail2ban, автообновления)"       step_hardening_os            verify_hardening_os
-    run_verified_step "[4/7] Установка Docker Engine и Docker Compose"             step_install_docker          verify_install_docker
-    run_verified_step "[5/7] Настройка SSL-сертификатов и доверия ОС"              step_setup_ssl               verify_setup_ssl
-    run_verified_step "[6/7] Развертывание контейнеров AdGuard Home + Nginx"       step_deploy_containers       verify_deploy_containers
-    run_verified_step "[7/7] Инициализация AdGuard Home (API, фильтры, шифрование)" step_init_adguard           verify_init_adguard
+    run_verified_step "[4/7] Установка Docker Engine и Docker Compose"             step_install_docker          verify_install_docker \
+        "  • Проверьте доступность https://download.docker.com.\n  • Альтернатива: установить пакет docker.io + docker-compose-v2 из репозитория Ubuntu."
+    run_verified_step "[5/7] Настройка SSL-сертификатов и доверия ОС"              step_setup_ssl               verify_setup_ssl \
+        "  • Проверьте A-запись домена, открытый порт 80 и доступность acme-v02.api.letsencrypt.org.\n  • Если Let's Encrypt режется на этом VPS: используйте готовый сертификат (.crt/.key)."
+    run_verified_step "[6/7] Развертывание контейнеров AdGuard Home + Nginx"       step_deploy_containers       verify_deploy_containers \
+        "  • Проверьте доступность registry-1.docker.io (Docker Hub).\n  • Если Docker Hub режется: настройте зеркало в /etc/docker/daemon.json и перезапустите Docker."
+    run_verified_step "[7/7] Инициализация AdGuard Home (API, фильтры, шифрование)" step_init_adguard           verify_init_adguard \
+        "  • Проверьте логи контейнера: docker logs agh-dns\n  • Проверьте доступность выбранных DoH-апстримов и хостов блок-листов."
 
     step_install_panel_and_timers
     verify_install_panel_and_timers

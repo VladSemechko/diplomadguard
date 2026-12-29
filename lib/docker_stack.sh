@@ -19,7 +19,7 @@ step_install_docker() {
     log_info "Устанавливаю Docker Engine и Docker Compose Plugin..."
     install -m 0755 -d /etc/apt/keyrings
     if [[ ! -f /etc/apt/keyrings/docker.gpg ]]; then
-        curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+        curl -4 -fsSL --retry 2 --max-time 20 https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
         chmod a+r /etc/apt/keyrings/docker.gpg
     fi
 
@@ -32,8 +32,14 @@ deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.gpg] https://download.docke
 EOF
 
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -y
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+    local -a apt_opts=(
+        -o Acquire::ForceIPv4=true
+        -o Acquire::http::Timeout=15
+        -o Acquire::https::Timeout=15
+        -o Acquire::Retries=2
+    )
+    apt-get "${apt_opts[@]}" update -y
+    apt-get "${apt_opts[@]}" install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
     systemctl enable --now docker
 }
 

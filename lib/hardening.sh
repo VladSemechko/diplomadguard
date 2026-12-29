@@ -11,9 +11,35 @@ _AGH_HARDENING_LOADED=1
 # --- [1] Обновление ОС и базовые пакеты ---
 step_install_packages() {
     export DEBIAN_FRONTEND=noninteractive
-    log_info "Обновляю индекс пакетов и устанавливаю зависимости..."
-    apt-get update -y
-    apt-get install -y --no-install-recommends \
+    local -a apt_opts=(
+        -o Acquire::ForceIPv4=true
+        -o Acquire::http::Timeout=15
+        -o Acquire::https::Timeout=15
+        -o Acquire::Retries=2
+    )
+
+    log_info "Обновляю индекс пакетов (IPv4, таймаут 15с)..."
+    local apt_log apt_rc=0
+    apt_log="$(mktemp)"
+    set +e
+    apt-get "${apt_opts[@]}" update -y 2>&1 | tee "$apt_log"
+    apt_rc="${PIPESTATUS[0]}"
+    set -e
+
+    if (( apt_rc != 0 )) || grep -qE '^(W: Failed to fetch|Err:)' "$apt_log"; then
+        log_warn "Не все APT-репозитории ответили корректно:"
+        grep -E '^(W: Failed to fetch|Err:)' "$apt_log" | sed 's/^/  /' >&2 || true
+        if grep -q 'download\.docker\.com' "$apt_log"; then
+            log_warn "Подсказка: если мешает старый /etc/apt/sources.list.d/docker.list, временно переименуйте его в .bak."
+        fi
+        if grep -q 'archive\.ubuntu\.com\|security\.ubuntu\.com' "$apt_log"; then
+            log_warn "Подсказка: проверьте сеть/MTU или замените зеркало Ubuntu в /etc/apt/sources.list."
+        fi
+    fi
+    rm -f "$apt_log"
+
+    log_info "Устанавливаю базовые зависимости..."
+    apt-get "${apt_opts[@]}" install -y --no-install-recommends \
         curl wget jq ca-certificates gnupg lsb-release \
         dnsutils iproute2 net-tools openssl \
         ufw fail2ban unattended-upgrades apt-listchanges \
