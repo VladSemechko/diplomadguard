@@ -54,25 +54,31 @@ install_mintsifry_root_ca() {
     return 0
 }
 
-# --- Генерация локального самоподписанного сертификата (LAN-режим) ---
+# --- Генерация локального самоподписанного сертификата (LAN или временный для домена) ---
 generate_self_signed_cert() {
     local ip="${SERVER_IP:-$(detect_local_ip)}"
+    local cn="adguard-local-${ip}"
+    local san="IP:${ip},IP:127.0.0.1,DNS:localhost"
+    if [[ -n "${DOMAIN_NAME:-}" ]]; then
+        cn="$DOMAIN_NAME"
+        san="DNS:${DOMAIN_NAME},${san}"
+    fi
+
     CERT_PATH="${STACK_DIR}/certs/fullchain.pem"
     KEY_PATH="${STACK_DIR}/certs/privkey.pem"
 
-    log_info "Генерирую локальный самоподписанный SSL-сертификат для IP ${ip} (3650 дней)..."
-    local san="IP:${ip},IP:127.0.0.1,DNS:localhost"
+    log_info "Генерирую самоподписанный SSL-сертификат для ${cn} (3650 дней)..."
     openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
         -keyout "$KEY_PATH" \
         -out "$CERT_PATH" \
-        -subj "/CN=adguard-local-${ip}" \
+        -subj "/CN=${cn}" \
         -addext "subjectAltName=${san}" >/dev/null 2>&1
 
     chmod 644 "$CERT_PATH"
     chmod 600 "$KEY_PATH"
     set_env_var "$STACK_ENV" "CERT_PATH" "$CERT_PATH"
     set_env_var "$STACK_ENV" "KEY_PATH" "$KEY_PATH"
-    log_ok "Локальный SSL-сертификат создан: ${CERT_PATH}"
+    log_ok "Самоподписанный SSL-сертификат создан: ${CERT_PATH}"
 }
 
 # --- Подключение готового сертификата (Минцифры / корпоративный УЦ) ---
@@ -92,56 +98,14 @@ import_custom_cert() {
     log_ok "Пользовательский сертификат подключён и проверен."
 }
 
-# --- Выпуск Let's Encrypt через webroot (без остановки DNS!) ---
-issue_letsencrypt_cert() {
-    local domain="$DOMAIN_NAME"
-    local email="$LETS_EMAIL"
-
-    export DEBIAN_FRONTEND=noninteractive
-    if ! command -v certbot >/dev/null 2>&1; then
-        log_info "Устанавливаю Certbot..."
-        apt-get install -y certbot
-    fi
-
-    # Поднимаем временный Nginx на порту 80 для ACME-валидации
-    write_nginx_web_access "closed" "any"
-    write_nginx_bootstrap_http_conf "$domain"
-    write_docker_compose
-    docker compose -f "${STACK_DIR}/docker-compose.yml" up -d nginx
-    sleep 2
-
-    log_info "Запрашиваю SSL-сертификат Let's Encrypt для ${domain} (--webroot)..."
-    local attempt=1 max_attempts=3 cert_ok=0
-    while (( attempt <= max_attempts )); do
-        if certbot certonly --webroot \
-            -w "${STACK_DIR}/nginx/acme-webroot" \
-            -d "$domain" \
-            --email "$email" \
-            --agree-tos \
-            --non-interactive \
-            --no-eff-email; then
-            cert_ok=1
-            break
-        fi
-        if (( attempt < max_attempts )); then
-            log_warn "Попытка ${attempt}/${max_attempts} выпуска Let's Encrypt не удалась (возможен сетевой сбой/ТСПУ). Повтор через 5с..."
-            sleep 5
-        fi
-        attempt=$((attempt + 1))
-    done
-
-    if (( cert_ok == 0 )); then
-        log_error "Не удалось выпустить сертификат Let's Encrypt для ${domain} после ${max_attempts} попыток."
-        log_error "Проверьте A-запись домена, открытый порт 80 и доступность acme-v02.api.letsencrypt.org."
-        return 1
-    fi
-
+# --- Deploy-hook Certbot (перезагрузка Nginx и AdGuard при продлении) ---
+setup_letsencrypt_deploy_hook() {
+    local domain="$1"
     CERT_PATH="/etc/letsencrypt/live/${domain}/fullchain.pem"
     KEY_PATH="/etc/letsencrypt/live/${domain}/privkey.pem"
     set_env_var "$STACK_ENV" "CERT_PATH" "$CERT_PATH"
     set_env_var "$STACK_ENV" "KEY_PATH" "$KEY_PATH"
 
-    # Deploy-hook: перезагружает Nginx и перезапускает AdGuard ТОЛЬКО при реальном продлении
     mkdir -p /etc/letsencrypt/renewal-hooks/deploy
     cat > /etc/letsencrypt/renewal-hooks/deploy/adguard-stack.sh <<EOF
 #!/usr/bin/env bash
@@ -149,7 +113,132 @@ docker exec ${NGINX_CONTAINER} nginx -s reload >/dev/null 2>&1 || true
 docker restart ${AGH_CONTAINER} >/dev/null 2>&1 || true
 EOF
     chmod +x /etc/letsencrypt/renewal-hooks/deploy/adguard-stack.sh
-    log_ok "Сертификат Let's Encrypt получен; автопродление настроено без остановки DNS."
+}
+
+# --- Ручной выпуск Let's Encrypt по DNS-01 (TXT-запись, без порта 80!) ---
+issue_letsencrypt_dns_manual() {
+    local domain="$1"
+    local email="$2"
+
+    echo ""
+    log_info "Запускаю выпуск Let's Encrypt через DNS-01 (TXT-запись)."
+    echo -e "${C_YELLOW}Сейчас Certbot покажет имя (_acme-challenge.${domain}) и значение TXT-записи.${C_NC}"
+    echo -e "${C_YELLOW}Добавьте её в панели DNS вашего домена, подождите 1–2 минуты и нажмите Enter.${C_NC}"
+    echo ""
+
+    if ! certbot certonly --manual \
+        --preferred-challenges dns \
+        -d "$domain" \
+        --email "$email" \
+        --agree-tos \
+        --no-eff-email; then
+        log_error "Не удалось выпустить сертификат через DNS-01."
+        return 1
+    fi
+
+    setup_letsencrypt_deploy_hook "$domain"
+    set_env_var "$STACK_ENV" "SSL_MODE" "letsencrypt_dns"
+    log_ok "Сертификат Let's Encrypt (DNS-01) получен! (Продление вручную раз в 90 дней.)"
+    return 0
+}
+
+# --- Выпуск Let's Encrypt через webroot с умным fallback при сбое порта 80 / ТСПУ ---
+issue_letsencrypt_cert() {
+    local domain="$DOMAIN_NAME"
+    local email="$LETS_EMAIL"
+
+    export DEBIAN_FRONTEND=noninteractive
+    if ! command -v certbot >/dev/null 2>&1; then
+        log_info "Устанавливаю Certbot..."
+        local -a apt_opts=(
+            -o Acquire::ForceIPv4=true
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::Retries=2
+        )
+        apt-get "${apt_opts[@]}" install -y certbot
+    fi
+
+    # Поднимаем временный Nginx на порту 80 для ACME HTTP-01 валидации
+    write_nginx_web_access "closed" "any"
+    write_nginx_bootstrap_http_conf "$domain"
+    write_docker_compose
+    docker compose -f "${STACK_DIR}/docker-compose.yml" up -d nginx
+    sleep 2
+
+    while true; do
+        log_info "Запрашиваю SSL-сертификат Let's Encrypt для ${domain} (HTTP-01, --webroot)..."
+        local attempt=1 max_attempts=3 cert_ok=0
+        while (( attempt <= max_attempts )); do
+            if certbot certonly --webroot \
+                -w "${STACK_DIR}/nginx/acme-webroot" \
+                -d "$domain" \
+                --email "$email" \
+                --agree-tos \
+                --non-interactive \
+                --no-eff-email; then
+                cert_ok=1
+                break
+            fi
+            if (( attempt < max_attempts )); then
+                log_warn "Попытка ${attempt}/${max_attempts} выпуска Let's Encrypt не удалась (возможен сбой порта 80/ТСПУ). Повтор через 5с..."
+                sleep 5
+            fi
+            attempt=$((attempt + 1))
+        done
+
+        if (( cert_ok == 1 )); then
+            setup_letsencrypt_deploy_hook "$domain"
+            log_ok "Сертификат Let's Encrypt получен; автопродление настроено без остановки DNS."
+            return 0
+        fi
+
+        echo ""
+        log_error "Не удалось выпустить сертификат Let's Encrypt через порт 80 (HTTP-01) после ${max_attempts} попыток."
+        echo -e "${C_YELLOW}Выберите резервный способ получения SSL-сертификата:${C_NC}"
+        echo "  [1] Повторить HTTP-01 (проверка через порт 80 — если открыли порт в панели хостера)"
+        echo "  [2] DNS-01 (проверка через TXT-запись в домене — порт 80 НЕ нужен!)"
+        echo "  [3] Готовые файлы сертификата (.crt/.key — корп. УЦ / Минцифры / внешний выпуск)"
+        echo "  [4] Временный самоподписанный сертификат (чтобы завершить установку и заменить SSL позже)"
+        echo "  [Q] Прервать установку"
+        local ssl_fb=""
+        read -rp "Выбор [2]: " ssl_fb || die "Ввод прерван."
+        case "${ssl_fb:-2}" in
+            1)
+                continue
+                ;;
+            2)
+                if issue_letsencrypt_dns_manual "$domain" "$email"; then
+                    return 0
+                fi
+                ;;
+            3)
+                local src_c="" src_k=""
+                read -rp "Полный путь к файлу сертификата (fullchain.pem / .crt): " src_c || die "Ввод прерван."
+                read -rp "Полный путь к файлу приватного ключа (privkey.pem / .key): " src_k || die "Ввод прерван."
+                CUSTOM_CERT_SRC="$src_c"
+                CUSTOM_KEY_SRC="$src_k"
+                if import_custom_cert; then
+                    SSL_MODE="custom"
+                    set_env_var "$STACK_ENV" "SSL_MODE" "custom"
+                    return 0
+                fi
+                ;;
+            4)
+                generate_self_signed_cert
+                SSL_MODE="selfsigned"
+                set_env_var "$STACK_ENV" "SSL_MODE" "selfsigned"
+                log_warn "Используется временный самоподписанный сертификат. DoH/DoT в браузерах и ОС потребуют доверенного сертификата."
+                return 0
+                ;;
+            [QqЙй])
+                return 1
+                ;;
+            *)
+                log_warn "Введите 1, 2, 3, 4 или Q."
+                ;;
+        esac
+    done
 }
 
 # --- Единый шаг настройки SSL ---
