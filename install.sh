@@ -205,15 +205,16 @@ collect_parameters() {
         # Политика порта 53 на VPS (защита от Open Resolver / DDoS)
         echo ""
         echo -e "${C_BOLD}3. Политика доступа к обычному DNS-порту 53 (защита от Open Resolver):${C_NC}"
-        echo "   [1] Открыть порт 53 ТОЛЬКО для белого IP офиса (рекомендуется для VPS)"
-        echo "   [2] Закрыть порт 53 снаружи (только шифрованные DoH 443 / DoT 853 / DoQ 784)"
+        echo "   [1] Закрыть порт 53 снаружи (только шифрованные DoH 443 / DoT 853 / DoQ 784 — рекомендуется для VPS)"
+        echo "   [2] Открыть порт 53 ТОЛЬКО для белого IP офиса (если роутер не умеет DoH/DoT)"
         echo "   [3] Открыть порт 53 для всех (с обязательным Rate Limiting = 20 запр/с)"
         local p53_choice=""
         OFFICE_CIDR=""
         while true; do
             read -rp "Выбор [1]: " p53_choice || die "Ввод прерван."
             case "${p53_choice:-1}" in
-                1)
+                1) PORT53_POLICY="closed"; break ;;
+                2)
                     PORT53_POLICY="office"
                     while true; do
                         read -rp "Введите белый IP или подсеть офиса (например, 203.0.113.10 или 192.168.1.0/24): " OFFICE_CIDR || die "Ввод прерван."
@@ -222,7 +223,6 @@ collect_parameters() {
                     done
                     break
                     ;;
-                2) PORT53_POLICY="closed"; break ;;
                 3) PORT53_POLICY="open"; break ;;
                 *) log_error "Введите 1, 2 или 3." ;;
             esac
@@ -262,11 +262,11 @@ collect_parameters() {
         echo -e "${C_BOLD}5. Зашифрованные Upstream DNS-серверы (DoH/DoT):${C_NC}"
         echo "   По умолчанию включён: Яндекс DNS (common.dot.dns.yandex.net — DoH + DoT)"
         if ask_yes_no "Добавить дополнительные шифрованные апстримы?" "N"; then
-            echo "   Укажите номера через пробел (например: 1 2):"
-            echo "   [1] Яндекс Безопасный (блокирует вирусы/фишинг — safe.dot.dns.yandex.net)"
-            echo "   [2] Quad9 Security (dns.quad9.net)"
-            echo "   [3] Cloudflare (dns.cloudflare.com)"
-            echo "   [4] AdGuard DNS (dns.adguard-dns.com)"
+            echo "   Укажите номера через пробел (например: 1 2). Все варианты работают по DoH + DoT:"
+            echo "   [1] Яндекс Безопасный — блокирует вирусы/фишинг (safe.dot.dns.yandex.net — DoH + DoT)"
+            echo "   [2] Quad9 Security (dns.quad9.net — DoH + DoT)"
+            echo "   [3] Cloudflare (dns.cloudflare.com / one.one.one.one — DoH + DoT)"
+            echo "   [4] AdGuard DNS (dns.adguard-dns.com — DoH + DoT)"
             local extra_up=""
             read -rp "Дополнительные апстримы [пусто]: " extra_up || die "Ввод прерван."
             local item
@@ -309,7 +309,9 @@ collect_parameters() {
     fi
 
     INSTALL_MINTSIFRY_CA="false"
-    if ask_yes_no "Установить корневые сертификаты НУЦ Минцифры в доверие ОС Ubuntu?" "Y"; then
+    echo "   (Это корневые CA для самой ОС Ubuntu — для доверия рос. сайтам с сертификатами НУЦ;"
+    echo "    на выбранный в п. 2 SSL-сертификат Let's Encrypt для вашего домена это не влияет.)"
+    if ask_yes_no "Установить корневые сертификаты НУЦ Минцифры в доверие ОС Ubuntu?" "N"; then
         INSTALL_MINTSIFRY_CA="true"
     fi
 
