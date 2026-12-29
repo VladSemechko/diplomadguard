@@ -273,47 +273,54 @@ issue_letsencrypt_cert() {
         else
             log_error "Не удалось выпустить сертификат Let's Encrypt через HTTP-01 после ${max_attempts} попыток."
         fi
-        echo -e "${C_YELLOW}Выберите резервный способ получения доверенного SSL-сертификата:${C_NC}"
-        echo "  [1] Повторить HTTP-01 (проверка через порт 80 — если открыли порт в панели хостера)"
-        echo "  [2] DNS-01 через API Cloudflare (АВТОвыпуск и АВТОпродление, порт 80 не нужен!)"
-        echo "  [3] DNS-01 вручную по TXT-записи (любой регистратор; напоминание в agh-panel)"
-        echo "  [4] Готовые файлы сертификата (.crt/.key — корп. УЦ / Минцифры / внешний выпуск)"
-        echo "  [Q] Прервать установку"
-        local ssl_fb=""
-        read -rp "Выбор [2]: " ssl_fb || die "Ввод прерван."
-        case "${ssl_fb:-2}" in
-            1)
-                continue
-                ;;
-            2)
-                if issue_letsencrypt_dns_cloudflare "$domain" "$email"; then
-                    return 0
-                fi
-                ;;
-            3)
-                if issue_letsencrypt_dns_manual "$domain" "$email"; then
-                    return 0
-                fi
-                ;;
-            4)
-                local src_c="" src_k=""
-                read -rp "Полный путь к файлу сертификата (fullchain.pem / .crt): " src_c || die "Ввод прерван."
-                read -rp "Полный путь к файлу приватного ключа (privkey.pem / .key): " src_k || die "Ввод прерван."
-                CUSTOM_CERT_SRC="$src_c"
-                CUSTOM_KEY_SRC="$src_k"
-                if import_custom_cert; then
-                    SSL_MODE="custom"
-                    set_env_var "$STACK_ENV" "SSL_MODE" "custom"
-                    return 0
-                fi
-                ;;
-            [QqЙй])
-                return 1
-                ;;
-            *)
-                log_warn "Введите 1, 2, 3, 4 или Q."
-                ;;
-        esac
+
+        local retry_http01=0
+        while true; do
+            echo ""
+            echo -e "${C_YELLOW}Выберите резервный способ получения доверенного SSL-сертификата:${C_NC}"
+            echo "  [1] Повторить HTTP-01 (проверка через порт 80 — если открыли порт в панели хостера)"
+            echo "  [2] DNS-01 через API Cloudflare (АВТОвыпуск и АВТОпродление, порт 80 не нужен!)"
+            echo "  [3] DNS-01 вручную по TXT-записи (любой регистратор; напоминание в agh-panel)"
+            echo "  [4] Готовые файлы сертификата (.crt/.key — корп. УЦ / Минцифры / внешний выпуск)"
+            echo "  [Q] Прервать установку"
+            local ssl_fb=""
+            read -rp "Выбор [3]: " ssl_fb || die "Ввод прерван."
+            case "${ssl_fb:-3}" in
+                1)
+                    retry_http01=1
+                    break
+                    ;;
+                2)
+                    if issue_letsencrypt_dns_cloudflare "$domain" "$email"; then
+                        return 0
+                    fi
+                    ;;
+                3)
+                    if issue_letsencrypt_dns_manual "$domain" "$email"; then
+                        return 0
+                    fi
+                    ;;
+                4)
+                    local src_c="" src_k=""
+                    read -rp "Полный путь к файлу сертификата (fullchain.pem / .crt): " src_c || die "Ввод прерван."
+                    read -rp "Полный путь к файлу приватного ключа (privkey.pem / .key): " src_k || die "Ввод прерван."
+                    CUSTOM_CERT_SRC="$src_c"
+                    CUSTOM_KEY_SRC="$src_k"
+                    if import_custom_cert; then
+                        SSL_MODE="custom"
+                        set_env_var "$STACK_ENV" "SSL_MODE" "custom"
+                        return 0
+                    fi
+                    ;;
+                [QqЙй])
+                    return 1
+                    ;;
+                *)
+                    log_warn "Введите 1, 2, 3, 4 или Q."
+                    ;;
+            esac
+        done
+        (( retry_http01 == 1 )) && continue
     done
 }
 
