@@ -4,7 +4,7 @@
 #              DNS-фильтрации (AdGuard Home + Nginx в Docker + agh-panel)
 # ----------------------------------------------------------------------------
 # Запуск одной командой с GitHub:
-#   curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/VladSemechko/diplomadguard/main/install.sh | sudo bash
 # Локальный запуск из репозитория:
 #   sudo bash install.sh
 # ============================================================================
@@ -25,16 +25,6 @@ fi
 if ! command -v apt-get >/dev/null 2>&1; then
     echo "[ERR ] Поддерживается только Debian/Ubuntu Linux (apt-get не найден)." >&2
     exit 1
-fi
-
-# Поддержка интерактивного ввода при запуске через curl ... | sudo bash
-if [[ ! -t 0 ]]; then
-    if [[ -t 1 && -c /dev/tty ]]; then
-        exec </dev/tty
-    else
-        echo "[ERR ] Требуется интерактивный терминал (tty)." >&2
-        exit 1
-    fi
 fi
 
 # --- Определение источника модулей (локальная папка или загрузка с GitHub) ---
@@ -67,26 +57,6 @@ bootstrap_stack_files() {
     chmod +x "${STACK_DIR}/install.sh" "${STACK_DIR}/uninstall.sh" "${STACK_DIR}/panel/agh-panel.sh"
     chmod +x "${STACK_DIR}/lib/"*.sh "${STACK_DIR}/panel/"*.sh
 }
-
-bootstrap_stack_files
-
-# --- Подключение всех модулей ---
-# shellcheck source=lib/common.sh
-source "${STACK_DIR}/lib/common.sh"
-# shellcheck source=lib/hardening.sh
-source "${STACK_DIR}/lib/hardening.sh"
-# shellcheck source=lib/docker_stack.sh
-source "${STACK_DIR}/lib/docker_stack.sh"
-# shellcheck source=lib/ssl.sh
-source "${STACK_DIR}/lib/ssl.sh"
-# shellcheck source=lib/adguard_api.sh
-source "${STACK_DIR}/lib/adguard_api.sh"
-# shellcheck source=lib/adguard_init.sh
-source "${STACK_DIR}/lib/adguard_init.sh"
-# shellcheck source=lib/sync.sh
-source "${STACK_DIR}/lib/sync.sh"
-# shellcheck source=lib/backup.sh
-source "${STACK_DIR}/lib/backup.sh"
 
 # ============================================================================
 # Интерактивный мастер сбора параметров
@@ -455,6 +425,36 @@ print_final_summary() {
 # Главный конвейер установки (с проверкой каждого этапа)
 # ============================================================================
 main() {
+    # Переключаем stdin на /dev/tty ТОЛЬКО внутри main(), когда bash уже полностью
+    # дочитал скрипт из pipe при запуске через `curl ... | sudo bash`.
+    if [[ ! -t 0 ]]; then
+        if [[ -t 1 && -c /dev/tty ]]; then
+            exec </dev/tty
+        else
+            echo "[ERR ] Требуется интерактивный терминал (tty)." >&2
+            exit 1
+        fi
+    fi
+
+    bootstrap_stack_files
+
+    # shellcheck source=lib/common.sh
+    source "${STACK_DIR}/lib/common.sh"
+    # shellcheck source=lib/hardening.sh
+    source "${STACK_DIR}/lib/hardening.sh"
+    # shellcheck source=lib/docker_stack.sh
+    source "${STACK_DIR}/lib/docker_stack.sh"
+    # shellcheck source=lib/ssl.sh
+    source "${STACK_DIR}/lib/ssl.sh"
+    # shellcheck source=lib/adguard_api.sh
+    source "${STACK_DIR}/lib/adguard_api.sh"
+    # shellcheck source=lib/adguard_init.sh
+    source "${STACK_DIR}/lib/adguard_init.sh"
+    # shellcheck source=lib/sync.sh
+    source "${STACK_DIR}/lib/sync.sh"
+    # shellcheck source=lib/backup.sh
+    source "${STACK_DIR}/lib/backup.sh"
+
     collect_parameters
     persist_stack_config
 
