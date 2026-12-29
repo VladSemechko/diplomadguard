@@ -219,24 +219,40 @@ issue_letsencrypt_cert() {
 
     while true; do
         log_info "Запрашиваю SSL-сертификат Let's Encrypt для ${domain} (HTTP-01, --webroot)..."
-        local attempt=1 max_attempts=3 cert_ok=0
+        local attempt=1 max_attempts=2 cert_ok=0 http01_blocked=0 cb_log
+        cb_log="$(mktemp)"
         while (( attempt <= max_attempts )); do
-            if certbot certonly --webroot \
+            set +e
+            certbot certonly --webroot \
                 -w "${STACK_DIR}/nginx/acme-webroot" \
                 -d "$domain" \
                 --email "$email" \
                 --agree-tos \
                 --non-interactive \
-                --no-eff-email; then
+                --no-eff-email 2>&1 | tee "$cb_log"
+            local cb_rc="${PIPESTATUS[0]}"
+            set -e
+
+            if (( cb_rc == 0 )); then
                 cert_ok=1
                 break
             fi
+
+            # Если сам Let's Encrypt ответил, что не может достучаться до порта 80 —
+            # повторять HTTP-01 бессмысленно, сразу переходим к резервным вариантам.
+            if grep -qE 'failed to authenticate some domains|Error getting validation data|Timeout after connect|Connection refused' "$cb_log"; then
+                log_warn "Let's Encrypt не смог проверить домен через порт 80 (HTTP-01) — сразу предлагаю резервные способы."
+                http01_blocked=1
+                break
+            fi
+
             if (( attempt < max_attempts )); then
-                log_warn "Попытка ${attempt}/${max_attempts} выпуска Let's Encrypt не удалась (возможен сбой порта 80/ТСПУ). Повтор через 5с..."
-                sleep 5
+                log_warn "Попытка ${attempt}/${max_attempts} не удалась (сетевой сбой/ТСПУ). Повтор через 3с..."
+                sleep 3
             fi
             attempt=$((attempt + 1))
         done
+        rm -f "$cb_log"
 
         if (( cert_ok == 1 )); then
             setup_letsencrypt_deploy_hook "$domain"
@@ -245,7 +261,11 @@ issue_letsencrypt_cert() {
         fi
 
         echo ""
-        log_error "Не удалось выпустить сертификат Let's Encrypt через порт 80 (HTTP-01) после ${max_attempts} попыток."
+        if (( http01_blocked == 1 )); then
+            log_error "Проверка HTTP-01 через порт 80 не прошла (порт 80 закрыт/фильтруется)."
+        else
+            log_error "Не удалось выпустить сертификат Let's Encrypt через HTTP-01 после ${max_attempts} попыток."
+        fi
         echo -e "${C_YELLOW}Выберите резервный способ получения доверенного SSL-сертификата:${C_NC}"
         echo "  [1] Повторить HTTP-01 (проверка через порт 80 — если открыли порт в панели хостера)"
         echo "  [2] DNS-01 через API Cloudflare (АВТОвыпуск и АВТОпродление, порт 80 не нужен!)"

@@ -447,7 +447,7 @@ preflight_network_check() {
 
         if (( acme_failed == 1 )); then
             log_warn "Let's Encrypt (acme-v02.api.letsencrypt.org) сейчас не ответил."
-            log_warn "В шаге [5/7] будет выполнено 3 попытки выпуска сертификата; если ТСПУ не пропустит — используйте свой сертификат (.crt/.key)."
+            log_warn "В шаге [5/7] будет выполнено до 2 попыток HTTP-01, затем откроется меню резервных способов (DNS-01 / .crt/.key)."
             unfixed_critical=1
         fi
 
