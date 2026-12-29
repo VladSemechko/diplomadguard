@@ -49,6 +49,22 @@ _render_dashboard_once() {
         printf "  DISK: %s   | %s / %s ГБ\n" "$(render_bar "$dsk_p" 16)" "$dsk_u" "$dsk_t"
         echo -e "  Контейнеры: DNS=${agh_badge}  Nginx=${ngx_badge}  | UFW: ${C_CYAN}${ufw_st}${C_NC} | Fail2ban банов: ${C_YELLOW}${f2b}${C_NC}"
         echo -e "  Веб-панель: ${web_badge}"
+        if [[ "$target" == "local" && -n "${CERT_PATH:-}" && -f "${CERT_PATH}" ]]; then
+            local end_raw end_ts now_ts days_left ssl_color ssl_note=""
+            end_raw="$(openssl x509 -in "$CERT_PATH" -enddate -noout 2>/dev/null | cut -d= -f2 || true)"
+            if [[ -n "$end_raw" ]]; then
+                end_ts="$(date -d "$end_raw" +%s 2>/dev/null || echo 0)"
+                now_ts="$(date +%s)"
+                if (( end_ts > 0 )); then
+                    days_left=$(( (end_ts - now_ts) / 86400 ))
+                    ssl_color="$C_GREEN"
+                    (( days_left <= 21 )) && ssl_color="$C_YELLOW"
+                    (( days_left <= 7 ))  && ssl_color="$C_RED"
+                    [[ "${SSL_MODE:-}" == "letsencrypt_dns" ]] && ssl_note=" (DNS-01 вручную — обновите до истечения)"
+                    echo -e "  SSL-серт.:  ${ssl_color}${days_left} дн.${C_NC} (${SSL_MODE:-?})${ssl_note}"
+                fi
+            fi
+        fi
     else
         echo -e "  ${C_RED}Не удалось получить системные метрики узла (${target}).${C_NC}"
     fi

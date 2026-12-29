@@ -142,6 +142,57 @@ issue_letsencrypt_dns_manual() {
     return 0
 }
 
+# --- Автовыпуск и автопродление Let's Encrypt через Cloudflare DNS-01 API ---
+issue_letsencrypt_dns_cloudflare() {
+    local domain="$1"
+    local email="$2"
+
+    echo ""
+    log_info "Настройка автовыпуска и автопродления Let's Encrypt через Cloudflare DNS-01 (без порта 80)."
+    local cf_token=""
+    read -s -rp "Введите Cloudflare API Token (права: Zone:DNS:Edit): " cf_token || die "Ввод прерван."
+    echo ""
+    if [[ -z "$cf_token" ]]; then
+        log_error "API Token не может быть пустым."
+        return 1
+    fi
+
+    export DEBIAN_FRONTEND=noninteractive
+    if ! dpkg -s python3-certbot-dns-cloudflare >/dev/null 2>&1; then
+        log_info "Устанавливаю плагин python3-certbot-dns-cloudflare..."
+        local -a apt_opts=(
+            -o Acquire::ForceIPv4=true
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::Retries=2
+        )
+        apt-get "${apt_opts[@]}" install -y python3-certbot-dns-cloudflare
+    fi
+
+    local cf_ini="${CONFIG_DIR}/cloudflare.ini"
+    mkdir -p "$CONFIG_DIR"
+    printf 'dns_cloudflare_api_token = %s\n' "$cf_token" > "$cf_ini"
+    chmod 600 "$cf_ini"
+
+    if ! certbot certonly \
+        --dns-cloudflare \
+        --dns-cloudflare-credentials "$cf_ini" \
+        --dns-cloudflare-propagation-seconds 30 \
+        -d "$domain" \
+        --email "$email" \
+        --agree-tos \
+        --non-interactive \
+        --no-eff-email; then
+        log_error "Не удалось выпустить сертификат через Cloudflare DNS-01."
+        return 1
+    fi
+
+    setup_letsencrypt_deploy_hook "$domain"
+    set_env_var "$STACK_ENV" "SSL_MODE" "letsencrypt_cf"
+    log_ok "Сертификат Let's Encrypt (Cloudflare DNS-01) получен; АВТОПРОДЛЕНИЕ настроено без порта 80!"
+    return 0
+}
+
 # --- Выпуск Let's Encrypt через webroot с умным fallback при сбое порта 80 / ТСПУ ---
 issue_letsencrypt_cert() {
     local domain="$DOMAIN_NAME"
@@ -195,11 +246,11 @@ issue_letsencrypt_cert() {
 
         echo ""
         log_error "Не удалось выпустить сертификат Let's Encrypt через порт 80 (HTTP-01) после ${max_attempts} попыток."
-        echo -e "${C_YELLOW}Выберите резервный способ получения SSL-сертификата:${C_NC}"
+        echo -e "${C_YELLOW}Выберите резервный способ получения доверенного SSL-сертификата:${C_NC}"
         echo "  [1] Повторить HTTP-01 (проверка через порт 80 — если открыли порт в панели хостера)"
-        echo "  [2] DNS-01 (проверка через TXT-запись в домене — порт 80 НЕ нужен!)"
-        echo "  [3] Готовые файлы сертификата (.crt/.key — корп. УЦ / Минцифры / внешний выпуск)"
-        echo "  [4] Временный самоподписанный сертификат (чтобы завершить установку и заменить SSL позже)"
+        echo "  [2] DNS-01 через API Cloudflare (АВТОвыпуск и АВТОпродление, порт 80 не нужен!)"
+        echo "  [3] DNS-01 вручную по TXT-записи (любой регистратор; напоминание в agh-panel)"
+        echo "  [4] Готовые файлы сертификата (.crt/.key — корп. УЦ / Минцифры / внешний выпуск)"
         echo "  [Q] Прервать установку"
         local ssl_fb=""
         read -rp "Выбор [2]: " ssl_fb || die "Ввод прерван."
@@ -208,11 +259,16 @@ issue_letsencrypt_cert() {
                 continue
                 ;;
             2)
-                if issue_letsencrypt_dns_manual "$domain" "$email"; then
+                if issue_letsencrypt_dns_cloudflare "$domain" "$email"; then
                     return 0
                 fi
                 ;;
             3)
+                if issue_letsencrypt_dns_manual "$domain" "$email"; then
+                    return 0
+                fi
+                ;;
+            4)
                 local src_c="" src_k=""
                 read -rp "Полный путь к файлу сертификата (fullchain.pem / .crt): " src_c || die "Ввод прерван."
                 read -rp "Полный путь к файлу приватного ключа (privkey.pem / .key): " src_k || die "Ввод прерван."
@@ -223,13 +279,6 @@ issue_letsencrypt_cert() {
                     set_env_var "$STACK_ENV" "SSL_MODE" "custom"
                     return 0
                 fi
-                ;;
-            4)
-                generate_self_signed_cert
-                SSL_MODE="selfsigned"
-                set_env_var "$STACK_ENV" "SSL_MODE" "selfsigned"
-                log_warn "Используется временный самоподписанный сертификат. DoH/DoT в браузерах и ОС потребуют доверенного сертификата."
-                return 0
                 ;;
             [QqЙй])
                 return 1
