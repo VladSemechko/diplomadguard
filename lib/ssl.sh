@@ -148,6 +148,13 @@ issue_letsencrypt_dns_cloudflare() {
     local email="$2"
 
     echo ""
+    log_info "Проверяю доступность api.cloudflare.com (IPv4)..."
+    if ! curl -4 -sS -o /dev/null --connect-timeout 3 --max-time 6 "https://api.cloudflare.com/client/v4/ips" 2>/dev/null; then
+        log_error "api.cloudflare.com недоступен с этого сервера (блокировка ТСПУ/сети)."
+        log_warn "Выберите [3] DNS-01 вручную по TXT-записи — доступ к API Cloudflare не требуется."
+        return 1
+    fi
+
     log_info "Настройка автовыпуска и автопродления Let's Encrypt через Cloudflare DNS-01 (без порта 80)."
     local cf_token=""
     read -s -rp "Введите Cloudflare API Token (права: Zone:DNS:Edit): " cf_token || die "Ввод прерван."
@@ -174,7 +181,7 @@ issue_letsencrypt_dns_cloudflare() {
     printf 'dns_cloudflare_api_token = %s\n' "$cf_token" > "$cf_ini"
     chmod 600 "$cf_ini"
 
-    if ! certbot certonly \
+    if ! timeout 120 certbot certonly \
         --dns-cloudflare \
         --dns-cloudflare-credentials "$cf_ini" \
         --dns-cloudflare-propagation-seconds 30 \
@@ -183,7 +190,7 @@ issue_letsencrypt_dns_cloudflare() {
         --agree-tos \
         --non-interactive \
         --no-eff-email; then
-        log_error "Не удалось выпустить сертификат через Cloudflare DNS-01."
+        log_error "Не удалось выпустить сертификат через Cloudflare DNS-01 (ошибка или таймаут 120с)."
         return 1
     fi
 
