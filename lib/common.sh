@@ -269,25 +269,40 @@ preflight_network_check() {
     while true; do
         log_step "[0/7] Предполётная проверка сети (доступность репозиториев и сервисов)"
         local fails=0
+        local need_ru_mirrors=0
+        local bad_foreign_upstreams=0
+        local acme_failed=0
 
-        probe_endpoint "Ubuntu APT (archive.ubuntu.com)" \
+        if ! probe_endpoint "Ubuntu APT (archive.ubuntu.com)" \
             "http://archive.ubuntu.com/ubuntu/dists/jammy/InRelease" \
-            "шаг [1/7] (пакеты ОС)" || fails=$((fails + 1))
-
-        if ! command -v docker >/dev/null 2>&1 || [[ -f /etc/apt/sources.list.d/docker.list ]]; then
-            probe_endpoint "Docker APT (download.docker.com)" \
-                "https://download.docker.com/linux/ubuntu/dists/jammy/InRelease" \
-                "шаги [1/7] и [4/7]" || fails=$((fails + 1))
+            "шаг [1/7] (пакеты ОС)"; then
+            fails=$((fails + 1))
+            need_ru_mirrors=1
         fi
 
-        probe_endpoint "Docker Hub (registry-1.docker.io)" \
+        if ! command -v docker >/dev/null 2>&1 || [[ -f /etc/apt/sources.list.d/docker.list ]]; then
+            if ! probe_endpoint "Docker APT (download.docker.com)" \
+                "https://download.docker.com/linux/ubuntu/dists/jammy/InRelease" \
+                "шаги [1/7] и [4/7]"; then
+                fails=$((fails + 1))
+                need_ru_mirrors=1
+            fi
+        fi
+
+        if ! probe_endpoint "Docker Hub (registry-1.docker.io)" \
             "https://registry-1.docker.io/v2/" \
-            "шаг [6/7] (загрузка образов)" || fails=$((fails + 1))
+            "шаг [6/7] (загрузка образов)"; then
+            fails=$((fails + 1))
+            need_ru_mirrors=1
+        fi
 
         if [[ "${SSL_MODE:-}" == "letsencrypt" ]]; then
-            probe_endpoint "Let's Encrypt ACME" \
+            if ! probe_endpoint "Let's Encrypt ACME" \
                 "https://acme-v02.api.letsencrypt.org/directory" \
-                "шаг [5/7] (выпуск SSL)" || fails=$((fails + 1))
+                "шаг [5/7] (выпуск SSL)"; then
+                fails=$((fails + 1))
+                acme_failed=1
+            fi
         fi
 
         local -a ups=()
@@ -306,19 +321,28 @@ preflight_network_check() {
                         "резолвинг в шаге [7/7]" || fails=$((fails + 1))
                     ;;
                 quad9)
-                    probe_endpoint "Upstream: Quad9 (DoH)" \
+                    if ! probe_endpoint "Upstream: Quad9 (DoH)" \
                         "https://dns.quad9.net/dns-query" \
-                        "резолвинг в шаге [7/7]" || fails=$((fails + 1))
+                        "резолвинг в шаге [7/7]"; then
+                        fails=$((fails + 1))
+                        bad_foreign_upstreams=1
+                    fi
                     ;;
                 cloudflare)
-                    probe_endpoint "Upstream: Cloudflare (DoH)" \
+                    if ! probe_endpoint "Upstream: Cloudflare (DoH)" \
                         "https://dns.cloudflare.com/dns-query" \
-                        "резолвинг в шаге [7/7]" || fails=$((fails + 1))
+                        "резолвинг в шаге [7/7]"; then
+                        fails=$((fails + 1))
+                        bad_foreign_upstreams=1
+                    fi
                     ;;
                 adguard)
-                    probe_endpoint "Upstream: AdGuard DNS (DoH)" \
+                    if ! probe_endpoint "Upstream: AdGuard DNS (DoH)" \
                         "https://dns.adguard-dns.com/dns-query" \
-                        "резолвинг в шаге [7/7]" || fails=$((fails + 1))
+                        "резолвинг в шаге [7/7]"; then
+                        fails=$((fails + 1))
+                        bad_foreign_upstreams=1
+                    fi
                     ;;
             esac
         done
@@ -333,21 +357,61 @@ preflight_network_check() {
         fi
 
         echo ""
-        log_warn "Обнаружено проблемных адресов: ${fails}. Установка может зависнуть или упасть."
-        echo -e "${C_YELLOW}Рекомендации:${C_NC}"
-        echo "  • Если TCP проходит, а TLS/HTTP висит: проверьте MTU на интерфейсе (ping -M do -s 1472 1.1.1.1),"
-        echo "    возможную фильтрацию ТСПУ/провайдера или смените локацию/тариф VPS."
-        echo "  • Если недоступен Docker Hub — настройте mirror в /etc/docker/daemon.json или прокси."
-        echo "  • Если недоступен Let's Encrypt — выберите свой сертификат (.crt/.key) или другой VPS."
-        echo "  • Если недоступен Cloudflare/Quad9 — оставьте только Яндекс DNS (common.dot.dns.yandex.net)."
-        echo "  • Если тормозит APT — смените зеркало Ubuntu (например, на mirror.yandex.ru/ubuntu)."
+        log_warn "Обнаружено проблемных адресов: ${fails}."
+
+        local ru_mirrors_ok=0
+        if (( need_ru_mirrors == 1 )); then
+            echo ""
+            log_info "Проверяю доступность российских зеркал (APT + Docker Hub)..."
+            local m_ok=0
+            probe_endpoint "RU Mirror: Yandex APT" \
+                "https://mirror.yandex.ru/ubuntu/dists/jammy/InRelease" \
+                "замена archive.ubuntu.com" && m_ok=$((m_ok + 1)) || true
+            probe_endpoint "RU Mirror: Timeweb Docker Hub" \
+                "https://dockerhub.timeweb.cloud/v2/" \
+                "замена registry-1.docker.io" && m_ok=$((m_ok + 1)) || true
+            if (( m_ok >= 1 )); then
+                ru_mirrors_ok=1
+            fi
+        fi
+
         echo ""
+        echo -e "${C_YELLOW}Рекомендации:${C_NC}"
+        if (( ru_mirrors_ok == 1 )); then
+            echo "  • Выберите [M] ниже, чтобы автоматически переключить APT на mirror.yandex.ru"
+            echo "    и Docker Hub на зеркала (timeweb / gitverse / gcr)."
+        fi
+        if (( bad_foreign_upstreams == 1 )); then
+            echo "  • Недоступные зарубежные апстримы (Cloudflare/Quad9/AdGuard) при выборе [M]"
+            echo "    будут заменены на Яндекс DNS (common.dot.dns.yandex.net + safe.dot.dns.yandex.net)."
+        fi
+        if (( acme_failed == 1 )); then
+            echo "  • Let's Encrypt (acme-v02.api.letsencrypt.org) недоступен напрямую —"
+            echo "    понадобится либо прокси, либо готовый сертификат (.crt/.key), либо зарубежный VPS."
+        fi
+        echo ""
+        if (( ru_mirrors_ok == 1 || bad_foreign_upstreams == 1 )); then
+            echo -e "  ${C_GREEN}[M]${C_NC} Включить российские зеркала / Яндекс-апстримы автоматически и продолжить"
+        fi
         echo -e "  ${C_YELLOW}[R]${C_NC} Повторить проверку сети"
         echo -e "  ${C_YELLOW}[C]${C_NC} Продолжить установку на свой риск"
         echo -e "  ${C_YELLOW}[Q]${C_NC} Прервать установку"
         local pchoice=""
-        read -rp "Выберите действие [R/c/q]: " pchoice || die "Ввод прерван."
-        case "${pchoice:-R}" in
+        local default_choice="R"
+        (( ru_mirrors_ok == 1 || bad_foreign_upstreams == 1 )) && default_choice="M"
+        read -rp "Выберите действие [${default_choice}]: " pchoice || die "Ввод прерван."
+        case "${pchoice:-$default_choice}" in
+            [MmЬь])
+                USE_RU_MIRRORS="true"
+                set_env_var "$STACK_ENV" "USE_RU_MIRRORS" "true"
+                if (( bad_foreign_upstreams == 1 )); then
+                    SELECTED_UPSTREAMS="yandex_common,yandex_safe"
+                    set_env_var "$STACK_ENV" "SELECTED_UPSTREAMS" "$SELECTED_UPSTREAMS"
+                    log_ok "Апстримы переключены на Яндекс DNS (common + safe)."
+                fi
+                log_ok "Российские зеркала включены (APT: mirror.yandex.ru, Docker Hub: timeweb/gitverse/gcr)."
+                return 0
+                ;;
             [RrКк]) continue ;;
             [CcСс]) log_warn "Продолжаю установку несмотря на проблемы с сетью."; return 0 ;;
             [QqЙй]) die "Установка прервана после предполётной проверки сети." ;;

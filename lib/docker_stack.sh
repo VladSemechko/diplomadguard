@@ -8,11 +8,69 @@ if [[ -n "${_AGH_DOCKER_LOADED:-}" ]]; then
 fi
 _AGH_DOCKER_LOADED=1
 
+# --- Настройка зеркал Docker Hub (для РФ / при блокировке registry-1.docker.io) ---
+configure_docker_mirrors() {
+    mkdir -p /etc/docker
+    local daemon_json="/etc/docker/daemon.json"
+    local mirrors='["https://dockerhub.timeweb.cloud","https://dh-mirror.gitverse.ru","https://mirror.gcr.io"]'
+
+    if [[ -f "$daemon_json" ]]; then
+        cp "$daemon_json" "${daemon_json}.agh.bak"
+        if command -v jq >/dev/null 2>&1; then
+            local tmp_json
+            tmp_json="$(mktemp)"
+            if jq --argjson m "$mirrors" '.["registry-mirrors"] = $m' "$daemon_json" > "$tmp_json" 2>/dev/null; then
+                mv "$tmp_json" "$daemon_json"
+            else
+                rm -f "$tmp_json"
+                printf '{\n  "registry-mirrors": %s\n}\n' "$mirrors" > "$daemon_json"
+            fi
+        else
+            printf '{\n  "registry-mirrors": %s\n}\n' "$mirrors" > "$daemon_json"
+        fi
+    else
+        printf '{\n  "registry-mirrors": %s\n}\n' "$mirrors" > "$daemon_json"
+    fi
+
+    log_ok "Настроены зеркала Docker Hub в ${daemon_json}."
+    if systemctl is-active --quiet docker 2>/dev/null; then
+        systemctl restart docker >/dev/null 2>&1 || true
+    fi
+}
+
 # --- [4] Установка Docker Engine и Compose Plugin ---
 step_install_docker() {
+    export DEBIAN_FRONTEND=noninteractive
+    local -a apt_opts=(
+        -o Acquire::ForceIPv4=true
+        -o Acquire::http::Timeout=15
+        -o Acquire::https::Timeout=15
+        -o Acquire::Retries=2
+    )
+
     if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
         log_info "Docker и Docker Compose уже установлены."
+        if [[ "${USE_RU_MIRRORS:-false}" == "true" ]]; then
+            configure_docker_mirrors
+        fi
         systemctl enable --now docker >/dev/null 2>&1 || true
+        return 0
+    fi
+
+    local use_ubuntu_docker="false"
+    if [[ "${USE_RU_MIRRORS:-false}" == "true" ]]; then
+        if ! curl -4 -fsS -o /dev/null --connect-timeout 3 --max-time 5 \
+            "https://download.docker.com/linux/ubuntu/dists/jammy/InRelease" 2>/dev/null; then
+            use_ubuntu_docker="true"
+        fi
+    fi
+
+    if [[ "$use_ubuntu_docker" == "true" ]]; then
+        log_info "download.docker.com недоступен — ставлю Docker (docker.io + docker-compose-v2) из зеркала Ubuntu..."
+        apt-get "${apt_opts[@]}" update -y
+        apt-get "${apt_opts[@]}" install -y docker.io docker-compose-v2
+        configure_docker_mirrors
+        systemctl enable --now docker
         return 0
     fi
 
@@ -31,15 +89,11 @@ step_install_docker() {
 deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${codename} stable
 EOF
 
-    export DEBIAN_FRONTEND=noninteractive
-    local -a apt_opts=(
-        -o Acquire::ForceIPv4=true
-        -o Acquire::http::Timeout=15
-        -o Acquire::https::Timeout=15
-        -o Acquire::Retries=2
-    )
     apt-get "${apt_opts[@]}" update -y
     apt-get "${apt_opts[@]}" install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+    if [[ "${USE_RU_MIRRORS:-false}" == "true" ]]; then
+        configure_docker_mirrors
+    fi
     systemctl enable --now docker
 }
 

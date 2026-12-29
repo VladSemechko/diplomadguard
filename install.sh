@@ -344,6 +344,7 @@ persist_stack_config() {
     set_env_var "$STACK_ENV" "SSH_PORT" "$SSH_PORT"
     set_env_var "$STACK_ENV" "SERVER_IP" "$SERVER_IP"
     set_env_var "$STACK_ENV" "SELECTED_UPSTREAMS" "$SELECTED_UPSTREAMS"
+    set_env_var "$STACK_ENV" "USE_RU_MIRRORS" "${USE_RU_MIRRORS:-false}"
     set_env_var "$STACK_ENV" "WEB_PANEL_STATE" "closed"
     set_env_var "$STACK_ENV" "WEB_PANEL_ALLOWED_IP" "any"
     set_env_var "$STACK_ENV" "WEB_PANEL_UNTIL" "closed"
