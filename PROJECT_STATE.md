@@ -40,5 +40,8 @@
 - [x] Базовые модули (`install.sh`, `uninstall.sh`, `lib/common.sh`, `lib/hardening.sh`, `lib/docker_stack.sh`, `lib/ssl.sh`)
 - [x] API, инициализация, синк и бэкапы (`lib/adguard_api.sh`, `lib/adguard_init.sh`, `lib/sync.sh`, `lib/backup.sh`)
 - [x] Консольная панель (`panel/*.sh`)
-- [x] Автотесты (`tests/lint_and_unit.sh` — 57/57 PASS: LF, `bash -n`, валидаторы, генераторы Nginx/Compose, UI) и финальный аудит краевых случаев
-- [ ] Ручное тестирование на 1–2 ВМ Ubuntu 22.04/24.04 (стенд пользователя для 4-й главы ВКР)
+- [x] Автотесты (`tests/lint_and_unit.sh` — 59/59 PASS: LF, `bash -n`, валидаторы, генераторы Nginx/Compose, UI, DoH YAML patch, UFW port 53 parser) и финальный аудит краевых случаев
+- [x] Первичный прогон `[0/7]`–`[7/7]` на живом VPS Ubuntu 22.04 (DoH/DoT/DoQ, блок-листы, `403` на `/`, управление портом 53, обновление с GitHub)
+- [ ] Ручное тестирование на 1–2 ВМ Ubuntu 22.04/24.04 (стенд пользователя для 4-й главы ВКР, включая Secondary-узел и синк)
+- [ ] На потом (опционально): секретная URL-ссылка входа в веб-панель через `HttpOnly; Secure` cookie в Nginx (`lib/docker_stack.sh` + `panel/web_toggle.sh`), чтобы по обычному `/` всегда был `403`/`404` даже при открытой панели
+- [ ] На потом (косметика): выровнять ширину заголовков колонок в таблице журнала запросов (`panel/querylog.sh`) и финальная визуальная полировка рамки в `install.sh`
