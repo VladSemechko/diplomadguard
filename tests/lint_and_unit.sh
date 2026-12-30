@@ -50,6 +50,8 @@ export LOG_DIR="${TMP_TEST}/logs"
 source "${ROOT_DIR}/lib/common.sh"
 # shellcheck source=../lib/docker_stack.sh
 source "${ROOT_DIR}/lib/docker_stack.sh"
+# shellcheck source=../lib/adguard_init.sh
+source "${ROOT_DIR}/lib/adguard_init.sh"
 # shellcheck source=../panel/ui.sh
 source "${ROOT_DIR}/panel/ui.sh"
 
@@ -131,6 +133,32 @@ if grep -q "network_mode: host" "${STACK_DIR}/docker-compose.yml" && \
     ok "docker-compose.yml (network_mode: host, agh-dns + agh-nginx)"
 else
     fail "docker-compose.yml неверный"
+fi
+
+# Патчинг http.doh.insecure_enabled в AdGuardHome.yaml (AdGuard Home v1.0+)
+TEST_YAML="${TMP_TEST}/AdGuardHome.yaml"
+cat > "$TEST_YAML" <<'EOF'
+http:
+  doh:
+    routes:
+      - GET /dns-query
+    insecure_enabled: false
+  pprof:
+    enabled: false
+tls:
+  enabled: true
+EOF
+if doh_insecure_is_false "$TEST_YAML"; then
+    patch_doh_insecure_yaml "$TEST_YAML"
+    if ! doh_insecure_is_false "$TEST_YAML" && \
+       grep -q "    insecure_enabled: true" "$TEST_YAML" && \
+       grep -q "    enabled: false" "$TEST_YAML"; then
+        ok "patch_doh_insecure_yaml (меняет только http.doh.insecure_enabled)"
+    else
+        fail "patch_doh_insecure_yaml изменил не те строки"
+    fi
+else
+    fail "doh_insecure_is_false не обнаружил false"
 fi
 
 echo ""

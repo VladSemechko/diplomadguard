@@ -59,6 +59,65 @@ ensure_blocklist() {
     fi
 }
 
+# Включает http.doh.insecure_enabled: true строго внутри блока http -> doh (AdGuard Home v1.0+ / v0.107.44+)
+patch_doh_insecure_yaml() {
+    local yaml_file="$1"
+    [[ -f "$yaml_file" ]] || return 1
+    local tmp_yaml
+    tmp_yaml="$(mktemp)"
+    awk '
+        /^[A-Za-z_][A-Za-z0-9_]*:/ {
+            in_http = ($0 ~ /^http:/)
+            in_doh = 0
+        }
+        in_http && /^  [A-Za-z_][A-Za-z0-9_]*:/ {
+            in_doh = ($0 ~ /^  doh:/)
+        }
+        in_http && in_doh && /^    insecure_enabled:[[:space:]]*false[[:space:]]*$/ {
+            print "    insecure_enabled: true"
+            next
+        }
+        { print }
+    ' "$yaml_file" > "$tmp_yaml"
+    mv "$tmp_yaml" "$yaml_file"
+}
+
+doh_insecure_is_false() {
+    local yaml_file="$1"
+    [[ -f "$yaml_file" ]] || return 1
+    awk '
+        /^[A-Za-z_][A-Za-z0-9_]*:/ { in_http = ($0 ~ /^http:/); in_doh = 0 }
+        in_http && /^  [A-Za-z_][A-Za-z0-9_]*:/ { in_doh = ($0 ~ /^  doh:/) }
+        in_http && in_doh && /^    insecure_enabled:[[:space:]]*false[[:space:]]*$/ { found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$yaml_file"
+}
+
+enable_insecure_doh_in_agh() {
+    local yaml_file="${STACK_DIR}/data/conf/AdGuardHome.yaml"
+    if ! doh_insecure_is_false "$yaml_file"; then
+        return 0
+    fi
+    log_info "Включаю http.doh.insecure_enabled: true в AdGuardHome.yaml (для DoH через Nginx)..."
+    docker compose -f "${STACK_DIR}/docker-compose.yml" stop adguardhome >/dev/null
+    patch_doh_insecure_yaml "$yaml_file"
+    docker compose -f "${STACK_DIR}/docker-compose.yml" start adguardhome >/dev/null
+    wait_for_tcp_port "$AGH_INTERNAL_HOST" "$AGH_INTERNAL_PORT" 45 || {
+        log_error "API AdGuard Home не поднялся после включения http.doh.insecure_enabled."
+        return 1
+    }
+    sleep 2
+    log_ok "DoH за обратным прокси Nginx (http.doh.insecure_enabled) активирован."
+}
+
+# Проверка доступности сервиса Safe Browsing (family.adguard-dns.com) из сети сервера
+check_safebrowsing_reachable() {
+    local code
+    code="$(curl -4 -sS -o /dev/null --connect-timeout 3 --max-time 5 -w '%{http_code}' \
+        "https://family.adguard-dns.com/dns-query?dns=AAABAAABAAAAAAAAA3lhbnJ1AgAAAEAA" 2>/dev/null || echo "000")"
+    [[ "$code" != "000" && -n "$code" ]]
+}
+
 # --- [7] Полная инициализация AdGuard Home через REST API ---
 step_init_adguard() {
     load_stack_env
@@ -163,6 +222,7 @@ step_init_adguard() {
             log_error "Не удалось применить /control/tls/configure."
             return 1
         }
+        enable_insecure_doh_in_agh || return 1
         log_ok "DoH (через Nginx 443), DoT (853) и DoQ (784) активированы."
     fi
 
@@ -186,12 +246,18 @@ step_init_adguard() {
     ensure_blocklist "HaGeZi Threat Intelligence Feeds" \
         "https://adguardteam.github.io/HostlistsRegistry/assets/filter_44.txt" "$existing_filters"
 
-    # Включаем встроенную защиту Safe Browsing
-    agh_api_target local POST "/control/safebrowsing/enable" >/dev/null 2>&1 || true
+    # Включаем встроенный Safe Browsing только если family.adguard-dns.com реально доступен из сети
+    if check_safebrowsing_reachable; then
+        agh_api_target local POST "/control/safebrowsing/enable" >/dev/null 2>&1 || true
+        log_ok "Списки фильтрации и Safe Browsing настроены."
+    else
+        agh_api_target local POST "/control/safebrowsing/disable" >/dev/null 2>&1 || true
+        log_warn "Safe Browsing (family.adguard-dns.com) недоступен из сети — оставляю выключенным, чтобы не вызывать таймауты DNS."
+        log_ok "Списки фильтрации (реклама RU + малварь + фишинг + угрозы) настроены."
+    fi
 
     # Запускаем обновление баз с увеличенным таймаутом
     AGH_API_TIMEOUT=60 agh_api_target local POST "/control/filtering/refresh" '{"whitelist":false}' >/dev/null 2>&1 || true
-    log_ok "Списки фильтрации и Safe Browsing настроены."
 }
 
 verify_init_adguard() {
