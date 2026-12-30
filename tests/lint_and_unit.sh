@@ -52,6 +52,8 @@ source "${ROOT_DIR}/lib/common.sh"
 source "${ROOT_DIR}/lib/docker_stack.sh"
 # shellcheck source=../lib/adguard_init.sh
 source "${ROOT_DIR}/lib/adguard_init.sh"
+# shellcheck source=../panel/settings.sh
+source "${ROOT_DIR}/panel/settings.sh"
 # shellcheck source=../panel/ui.sh
 source "${ROOT_DIR}/panel/ui.sh"
 
@@ -159,6 +161,24 @@ if doh_insecure_is_false "$TEST_YAML"; then
     fi
 else
     fail "doh_insecure_is_false не обнаружил false"
+fi
+
+# Парсинг номеров правил UFW строго для порта 53 (не должен задевать 853, 5300 и IP с .53)
+UFW_SAMPLE='Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] 22/tcp                     ALLOW IN    192.0.2.53                 # SSH
+[ 2] 853/tcp                    ALLOW IN    Anywhere                   # DoT
+[ 3] 53/tcp                     ALLOW IN    203.0.113.10               # DNS-TCP-Office
+[ 4] 53/udp                     ALLOW IN    203.0.113.10               # DNS-UDP-Office
+[ 5] 5300/tcp                   ALLOW IN    Anywhere                   # Custom
+[ 6] 53/udp (v6)                ALLOW IN    Anywhere (v6)              # DNS-UDP'
+got_nums="$(printf '%s\n' "$UFW_SAMPLE" | extract_ufw_port53_rule_nums | tr '\n' ' ')"
+if [[ "$got_nums" == "6 4 3 " ]]; then
+    ok "extract_ufw_port53_rule_nums (строго порт 53: 6 4 3)"
+else
+    fail "extract_ufw_port53_rule_nums вернул '${got_nums}' (ожидалось '6 4 3 ')"
 fi
 
 echo ""

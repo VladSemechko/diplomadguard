@@ -33,14 +33,23 @@ has_secondary_configured() {
 # Выполнение произвольного bash-кода на local или secondary (код передаётся через stdin)
 node_exec_stdin() {
     local target="$1"
+    shift
     if [[ "$target" == "local" ]]; then
-        bash -s
+        bash -s -- "$@"
     else
         load_stack_env
         [[ -n "${SECONDARY_HOST:-}" ]] || { log_error "Резервный узел не привязан."; return 1; }
         local -a opts=()
         mapfile -t opts < <(_ssh_secondary_opts)
-        ssh "${opts[@]}" "${SECONDARY_SSH_USER:-root}@${SECONDARY_HOST}" "bash -s"
+        local cmd="bash -s"
+        if (( $# > 0 )); then
+            local arg
+            cmd+=" --"
+            for arg in "$@"; do
+                cmd+=" $(printf '%q' "$arg")"
+            done
+        fi
+        ssh "${opts[@]}" "${SECONDARY_SSH_USER:-root}@${SECONDARY_HOST}" "$cmd"
     fi
 }
 

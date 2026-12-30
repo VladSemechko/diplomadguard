@@ -490,6 +490,203 @@ _submenu_clients_access() {
     done
 }
 
+# --- Извлечение номеров правил UFW строго для порта 53 (без задевания 853, 5300 и IP с .53) ---
+extract_ufw_port53_rule_nums() {
+    awk '
+        /^\[[[:space:]]*[0-9]+\]/ {
+            num = $0
+            sub(/^\[[[:space:]]*/, "", num)
+            sub(/\].*/, "", num)
+            rest = $0
+            sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", rest)
+            if (rest ~ /^53(\/(tcp|udp))?([[:space:]]|\(|$)/) {
+                print num
+            }
+        }
+    ' | sort -rn
+}
+
+# --- Применение политики порта 53 (UFW + stack.env) на выбранном узле ---
+apply_port53_policy() {
+    local target="$1"          # local | secondary
+    local policy="$2"          # closed | office | open
+    local office_cidr="${3:-}" # IPv4 или CIDR для режима office
+
+    if [[ "$policy" == "office" ]]; then
+        validate_ipv4_or_cidr "$office_cidr" || {
+            log_error "Некорректный IPv4 или CIDR: '${office_cidr}'"
+            return 1
+        }
+    fi
+
+    node_exec_stdin "$target" "$policy" "$office_cidr" <<'REMOTE_P53'
+set -euo pipefail
+source /opt/adguard-stack/lib/common.sh
+
+POLICY="$1"
+OFFICE_CIDR="${2:-}"
+
+if ! command -v ufw >/dev/null 2>&1; then
+    echo "[ERR ] UFW не установлен на этом узле." >&2
+    exit 1
+fi
+
+# Удаляем все существующие правила UFW строго для порта 53 (в обратном порядке номеров)
+mapfile -t rule_nums < <(
+    ufw status numbered | awk '
+        /^\[[[:space:]]*[0-9]+\]/ {
+            num = $0
+            sub(/^\[[[:space:]]*/, "", num)
+            sub(/\].*/, "", num)
+            rest = $0
+            sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", rest)
+            if (rest ~ /^53(\/(tcp|udp))?([[:space:]]|\(|$)/) {
+                print num
+            }
+        }
+    ' | sort -rn
+)
+for num in "${rule_nums[@]}"; do
+    [[ -n "$num" ]] && ufw --force delete "$num" >/dev/null 2>&1 || true
+done
+
+case "$POLICY" in
+    closed)
+        ;;
+    office)
+        ufw allow from "$OFFICE_CIDR" to any port 53 proto tcp comment 'DNS-TCP-Office' >/dev/null
+        ufw allow from "$OFFICE_CIDR" to any port 53 proto udp comment 'DNS-UDP-Office' >/dev/null
+        ;;
+    open)
+        ufw allow 53/tcp comment 'DNS-TCP' >/dev/null
+        ufw allow 53/udp comment 'DNS-UDP' >/dev/null
+        ;;
+    *)
+        echo "[ERR ] Неизвестная политика порта 53: ${POLICY}" >&2
+        exit 1
+        ;;
+esac
+
+ufw reload >/dev/null 2>&1 || true
+rm -f /run/agh_slow_metrics.cache 2>/dev/null || true
+
+set_env_var "$STACK_ENV" "PORT53_POLICY" "$POLICY"
+if [[ "$POLICY" == "office" ]]; then
+    set_env_var "$STACK_ENV" "OFFICE_CIDR" "$OFFICE_CIDR"
+else
+    set_env_var "$STACK_ENV" "OFFICE_CIDR" ""
+fi
+REMOTE_P53
+}
+
+# --- 11. Управление доступом к обычному DNS (порт 53 / UFW) ---
+_submenu_port53_access() {
+    local target="${ACTIVE_NODE:-local}"
+    while true; do
+        draw_header "Доступ к обычному DNS (порт 53 / UFW)"
+        local info_out cur_policy cur_cidr cur_rules
+        info_out="$(node_exec_stdin "$target" <<'CHECK_P53'
+set -u
+POLICY="closed"
+CIDR=""
+if [[ -f /etc/adguard-stack/stack.env ]]; then
+    # shellcheck disable=SC1091
+    source /etc/adguard-stack/stack.env
+    POLICY="${PORT53_POLICY:-closed}"
+    CIDR="${OFFICE_CIDR:-}"
+fi
+echo "POLICY=${POLICY}"
+echo "CIDR=${CIDR}"
+echo "---RULES---"
+ufw status 2>/dev/null | awk '$1 ~ /^53(\/(tcp|udp))?$/ { print "  " $0 }' || true
+CHECK_P53
+)"
+        cur_policy="$(echo "$info_out" | awk -F= '/^POLICY=/ {print $2; exit}')"
+        cur_cidr="$(echo "$info_out" | awk -F= '/^CIDR=/ {print $2; exit}')"
+        cur_rules="$(echo "$info_out" | sed -n '/^---RULES---$/,$p' | tail -n +2)"
+
+        case "${cur_policy:-closed}" in
+            closed)
+                echo -e "  Текущий режим: ${C_GREEN}${C_BOLD}ЗАКРЫТ снаружи${C_NC} (только DoH 443 / DoT 853 / DoQ 784)"
+                ;;
+            office)
+                echo -e "  Текущий режим: ${C_YELLOW}${C_BOLD}ТОЛЬКО ДЛЯ IP/ПОДСЕТИ ОФИСА${C_NC} (${cur_cidr:-не задан})"
+                ;;
+            open|lan)
+                echo -e "  Текущий режим: ${C_RED}${C_BOLD}ОТКРЫТ ДЛЯ ВСЕХ${C_NC} (обычный DNS 53/TCP+UDP)"
+                ;;
+            *)
+                echo -e "  Текущий режим: ${cur_policy}"
+                ;;
+        esac
+
+        echo ""
+        echo -e "  ${C_BOLD}Активные правила UFW для порта 53:${C_NC}"
+        if [[ -n "$cur_rules" ]]; then
+            echo "$cur_rules"
+        else
+            echo -e "  ${C_GRAY}(нет разрешающих правил — порт 53 закрыт снаружи)${C_NC}"
+        fi
+
+        echo ""
+        echo "  [1] Закрыть порт 53 снаружи (только шифрованные DoH / DoT / DoQ)"
+        echo "  [2] Открыть порт 53 ТОЛЬКО для IP/подсети (для роутеров без DoH/DoT)"
+        echo "  [3] Открыть порт 53 для ВСЕХ (риск Open Resolver / DDoS)"
+        echo "  [0] Назад"
+        echo ""
+        local ch=""
+        read -rp "Выбор: " ch || return 0
+        case "$ch" in
+            1)
+                if apply_port53_policy "$target" "closed"; then
+                    [[ "$target" == "local" ]] && load_stack_env
+                    log_ok "Порт 53 закрыт снаружи в UFW. Шифрованные DoH/DoT/DoQ работают как прежде."
+                else
+                    log_error "Не удалось обновить правила UFW."
+                fi
+                pause_prompt
+                ;;
+            2)
+                local ssh_ip="${SSH_CLIENT%% *}"
+                local hint=""
+                [[ -n "$ssh_ip" ]] && validate_ipv4 "$ssh_ip" && hint=" [${ssh_ip}]"
+                echo ""
+                echo -e "  ${C_GRAY}Укажите белый IP роутера/офиса или CIDR (например 203.0.113.10 или 203.0.113.0/24).${C_NC}"
+                local input_cidr=""
+                read -rp "IP / CIDR${hint}: " input_cidr || continue
+                input_cidr="${input_cidr:-${ssh_ip:-}}"
+                if ! validate_ipv4_or_cidr "$input_cidr"; then
+                    log_error "Некорректный IPv4 или CIDR."
+                    pause_prompt
+                    continue
+                fi
+                if apply_port53_policy "$target" "office" "$input_cidr"; then
+                    [[ "$target" == "local" ]] && load_stack_env
+                    log_ok "Порт 53 (TCP/UDP) открыт только для ${input_cidr}."
+                    echo -e "  ${C_GRAY}Теперь в настройках роутера можно указать IP DNS: ${SERVER_IP:-<IP_сервера>}${C_NC}"
+                else
+                    log_error "Не удалось обновить правила UFW."
+                fi
+                pause_prompt
+                ;;
+            3)
+                echo ""
+                log_warn "ВНИМАНИЕ: открытый порт 53 на VPS делает сервер видимым для сканеров (Open Resolver / DNS Amplification)."
+                if ask_yes_no "Точно открыть порт 53 (TCP/UDP) для всего интернета?" "N"; then
+                    if apply_port53_policy "$target" "open"; then
+                        [[ "$target" == "local" ]] && load_stack_env
+                        log_ok "Порт 53 (TCP/UDP) открыт для всех (действует Rate Limit из настроек DNS)."
+                    else
+                        log_error "Не удалось обновить правила UFW."
+                    fi
+                fi
+                pause_prompt
+                ;;
+            0|"") return 0 ;;
+        esac
+    done
+}
+
 # --- Главное меню настроек ---
 menu_settings() {
     while true; do
@@ -504,6 +701,7 @@ menu_settings() {
         echo "  [8] DNS-перезаписи (корпоративные локальные домены)"
         echo "  [9] Клиенты и контроль доступа (ACL)"
         echo "  [10] Сбросить статистику / Статус TLS / Перезапуск контейнера DNS"
+        echo "  [11] Доступ к обычному DNS (порт 53 / UFW — для TP-Link и роутеров без DoH)"
         echo "  [0] Назад"
         echo ""
         local ch=""
@@ -542,6 +740,7 @@ menu_settings() {
                         ;;
                 esac
                 ;;
+            11) _submenu_port53_access ;;
             0|"") return 0 ;;
         esac
     done
