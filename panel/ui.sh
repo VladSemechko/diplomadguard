@@ -111,9 +111,20 @@ draw_header() {
         fi
     fi
 
-    clear 2>/dev/null || true
+    local title="AdGuard Home Enterprise Console (agh-panel) — ${subtitle}"
+    local title_len="${#title}"
+    local pad=$(( 72 - title_len ))
+    (( pad < 0 )) && pad=0
+    local spaces=""
+    if (( pad > 0 )); then
+        printf -v spaces "%${pad}s" ""
+    fi
+
+    if [[ "${AGH_NO_CLEAR:-0}" != "1" ]]; then
+        clear 2>/dev/null || true
+    fi
     echo -e "${C_CYAN}${C_BOLD}╔════════════════════════════════════════════════════════════════════════════╗${C_NC}"
-    printf "${C_CYAN}${C_BOLD}║${C_NC}  ${C_BOLD}%-72s${C_NC}  ${C_CYAN}${C_BOLD}║${C_NC}\n" "AdGuard Home Enterprise Console (agh-panel) — ${subtitle}"
+    echo -e "${C_CYAN}${C_BOLD}║${C_NC}  ${C_BOLD}${title}${spaces}${C_NC}  ${C_CYAN}${C_BOLD}║${C_NC}"
     echo -e "${C_CYAN}${C_BOLD}╚════════════════════════════════════════════════════════════════════════════╝${C_NC}"
     echo -e "  Активный узел: ${node_label}${sync_info}"
     draw_line "─" 78
