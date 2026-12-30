@@ -148,8 +148,8 @@ issue_letsencrypt_dns_cloudflare() {
     local email="$2"
 
     echo ""
-    log_info "Проверяю доступность api.cloudflare.com (IPv4)..."
-    if ! curl -4 -sS -o /dev/null --connect-timeout 3 --max-time 6 "https://api.cloudflare.com/client/v4/ips" 2>/dev/null; then
+    log_info "Проверяю доступность api.cloudflare.com..."
+    if ! curl -sS -o /dev/null --connect-timeout 3 --max-time 6 "https://api.cloudflare.com/client/v4/ips" 2>/dev/null; then
         log_error "api.cloudflare.com недоступен с этого сервера (блокировка ТСПУ/сети)."
         log_warn "Выберите [3] DNS-01 вручную по TXT-записи — доступ к API Cloudflare не требуется."
         return 1
