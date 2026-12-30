@@ -217,12 +217,20 @@ issue_letsencrypt_cert() {
         apt-get "${apt_opts[@]}" install -y certbot
     fi
 
-    # Поднимаем временный Nginx на порту 80 для ACME HTTP-01 валидации
+    # Поднимаем временный Nginx на порту 80 для ACME HTTP-01 валидации (без depends_on на adguardhome)
     write_nginx_web_access "closed" "any"
     write_nginx_bootstrap_http_conf "$domain"
     write_docker_compose
-    docker compose -f "${STACK_DIR}/docker-compose.yml" up -d nginx
+    docker_pull_with_retry "nginx:alpine" 120 || return 1
+    if ! docker compose -f "${STACK_DIR}/docker-compose.yml" up -d --no-deps nginx; then
+        log_error "Не удалось запустить временный Nginx для проверки HTTP-01."
+        return 1
+    fi
     sleep 2
+    if ! docker ps --format '{{.Names}}' | grep -qx "$NGINX_CONTAINER"; then
+        log_error "Временный контейнер ${NGINX_CONTAINER} не запущен (порт 80 не готов для HTTP-01)."
+        return 1
+    fi
 
     while true; do
         log_info "Запрашиваю SSL-сертификат Let's Encrypt для ${domain} (HTTP-01, --webroot)..."

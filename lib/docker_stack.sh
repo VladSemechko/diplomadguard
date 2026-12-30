@@ -311,11 +311,45 @@ services:
 EOF
 }
 
+# --- Последовательная загрузка одного Docker-образа с таймаутом и фолбэком на RU-зеркала ---
+docker_pull_with_retry() {
+    local image="$1"
+    local pull_timeout="${2:-120}"
+
+    if docker image inspect "$image" >/dev/null 2>&1; then
+        log_info "Образ ${image} уже загружен локально."
+        return 0
+    fi
+
+    local attempt=1
+    while (( attempt <= 2 )); do
+        log_info "Загружаю образ ${image} (попытка ${attempt}/2, таймаут ${pull_timeout}с)..."
+        if timeout "$pull_timeout" docker pull "$image"; then
+            return 0
+        fi
+
+        log_warn "Загрузка ${image} не удалась или превысила таймаут (${pull_timeout}с)."
+        if (( attempt == 1 )); then
+            if [[ ! -f /etc/docker/daemon.json ]] || ! grep -q 'dockerhub.timeweb.cloud' /etc/docker/daemon.json 2>/dev/null; then
+                log_info "Подключаю резервные зеркала Docker Hub и повторяю загрузку..."
+                configure_docker_mirrors
+                sleep 2
+            else
+                sleep 3
+            fi
+        fi
+        attempt=$((attempt + 1))
+    done
+
+    log_error "Не удалось загрузить Docker-образ ${image}."
+    return 1
+}
+
 reload_nginx_container() {
     if docker ps --format '{{.Names}}' | grep -qx "$NGINX_CONTAINER"; then
         docker exec "$NGINX_CONTAINER" nginx -t >/dev/null
         docker exec "$NGINX_CONTAINER" nginx -s reload >/dev/null
     else
-        docker compose -f "${STACK_DIR}/docker-compose.yml" up -d nginx >/dev/null
+        docker compose -f "${STACK_DIR}/docker-compose.yml" up -d --no-deps nginx >/dev/null
     fi
 }

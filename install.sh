@@ -366,8 +366,9 @@ step_deploy_containers() {
     write_docker_compose
 
     log_info "Загружаю образы и запускаю контейнеры (${AGH_CONTAINER}, ${NGINX_CONTAINER})..."
-    docker compose -f "${STACK_DIR}/docker-compose.yml" pull
-    docker compose -f "${STACK_DIR}/docker-compose.yml" up -d
+    docker_pull_with_retry "adguard/adguardhome:latest" 120 || return 1
+    docker_pull_with_retry "nginx:alpine" 120 || return 1
+    docker compose -f "${STACK_DIR}/docker-compose.yml" up -d || return 1
     reload_nginx_container
 }
 
