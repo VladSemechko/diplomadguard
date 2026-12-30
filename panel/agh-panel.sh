@@ -126,6 +126,68 @@ menu_backup_and_diag() {
     done
 }
 
+# --- Обновление скриптов стека с GitHub (без потери данных, конфигов и сертификатов) ---
+self_update_stack() {
+    draw_header "Обновление скриптов с GitHub"
+    local branch="${AGH_STACK_BRANCH:-main}"
+    local raw_base="${AGH_RAW_BASE:-https://raw.githubusercontent.com/VladSemechko/diplomadguard/${branch}}"
+    local -a files=(
+        "install.sh"
+        "uninstall.sh"
+        "lib/common.sh"
+        "lib/hardening.sh"
+        "lib/docker_stack.sh"
+        "lib/ssl.sh"
+        "lib/adguard_api.sh"
+        "lib/adguard_init.sh"
+        "lib/sync.sh"
+        "lib/backup.sh"
+        "panel/agh-panel.sh"
+        "panel/ui.sh"
+        "panel/dashboard.sh"
+        "panel/querylog.sh"
+        "panel/settings.sh"
+        "panel/web_toggle.sh"
+        "panel/nodes.sh"
+    )
+
+    log_info "Источник: ${raw_base}"
+    echo "Будут обновлены только файлы в ${STACK_DIR}/{lib,panel} и install.sh/uninstall.sh."
+    echo "Конфиги (/etc/adguard-stack), данные AdGuard Home и SSL-сертификаты НЕ затрагиваются."
+    echo ""
+    ask_yes_no "Загрузить и применить обновление?" "Y" || return 0
+
+    local tmp_dir rel
+    tmp_dir="$(mktemp -d)"
+    mkdir -p "${tmp_dir}/lib" "${tmp_dir}/panel"
+
+    for rel in "${files[@]}"; do
+        if ! curl -4 -fsSL --retry 2 --max-time 20 "${raw_base}/${rel}" -o "${tmp_dir}/${rel}"; then
+            log_error "Не удалось скачать ${rel}."
+            rm -rf "$tmp_dir"
+            pause_prompt
+            return 1
+        fi
+        if ! bash -n "${tmp_dir}/${rel}" 2>/dev/null; then
+            log_error "Ошибка синтаксиса в загруженном ${rel} — обновление отменено."
+            rm -rf "$tmp_dir"
+            pause_prompt
+            return 1
+        fi
+    done
+
+    cp -f "${tmp_dir}/install.sh" "${tmp_dir}/uninstall.sh" "${STACK_DIR}/"
+    cp -f "${tmp_dir}/lib/"*.sh "${STACK_DIR}/lib/"
+    cp -f "${tmp_dir}/panel/"*.sh "${STACK_DIR}/panel/"
+    chmod +x "${STACK_DIR}/install.sh" "${STACK_DIR}/uninstall.sh" "${STACK_DIR}/panel/agh-panel.sh"
+    chmod +x "${STACK_DIR}/lib/"*.sh "${STACK_DIR}/panel/"*.sh
+    rm -rf "$tmp_dir"
+
+    log_ok "Скрипты успешно обновлены! Перезапускаю agh-panel..."
+    sleep 1
+    exec "${STACK_DIR}/panel/agh-panel.sh" "$@"
+}
+
 # --- Главное меню панели ---
 main_menu() {
     while true; do
@@ -137,10 +199,11 @@ main_menu() {
         echo "  [5] Отказоустойчивость и узлы (Primary <-> Secondary, синхронизация)"
         echo "  [6] Резервные копии и диагностика (Backup, UFW, Fail2ban, SSL, логи)"
         echo "  [7] Инструкция по настройке роутера и устройств"
+        echo "  [8] Обновить скрипты с GitHub (без потери данных)"
         echo "  [0] Выход"
         echo ""
         local choice=""
-        read -rp "Выберите раздел [0-7]: " choice || exit 0
+        read -rp "Выберите раздел [0-8]: " choice || exit 0
         case "$choice" in
             1) show_live_dashboard ;;
             2) menu_querylog ;;
@@ -149,6 +212,7 @@ main_menu() {
             5) menu_nodes ;;
             6) menu_backup_and_diag ;;
             7) show_setup_guide ;;
+            8) self_update_stack ;;
             0|q|Q) echo "Выход из agh-panel."; exit 0 ;;
             *) log_warn "Неверный пункт меню." ; sleep 1 ;;
         esac

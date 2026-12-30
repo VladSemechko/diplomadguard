@@ -174,9 +174,26 @@ uptime_str="$(uptime -p 2>/dev/null | sed 's/^up //' || echo 'n/a')"
 agh_state="$(docker inspect -f '{{.State.Status}}' agh-dns 2>/dev/null || echo 'stopped')"
 nginx_state="$(docker inspect -f '{{.State.Status}}' agh-nginx 2>/dev/null || echo 'stopped')"
 
-# UFW & Fail2ban
-ufw_state="$(ufw status 2>/dev/null | awk '/^Status:/ {print $2}' || echo 'unknown')"
-f2b_banned="$(fail2ban-client status sshd 2>/dev/null | awk -F: '/Currently banned/ {gsub(/ /,"",$2); print $2}' || echo '0')"
+# UFW & Fail2ban (кэшируем на 30 сек, т.к. оба вызывают python3 и грузят 1 vCPU)
+slow_cache="/run/agh_slow_metrics.cache"
+now_ts="$(date +%s)"
+cache_valid=0
+if [[ -f "$slow_cache" ]]; then
+    cache_mtime="$(stat -c %Y "$slow_cache" 2>/dev/null || echo 0)"
+    if (( now_ts - cache_mtime < 30 )); then
+        cache_valid=1
+    fi
+fi
+if (( cache_valid == 1 )); then
+    read -r ufw_state f2b_banned < "$slow_cache"
+else
+    ufw_state="$(ufw status 2>/dev/null | awk '/^Status:/ {print $2}' || echo 'unknown')"
+    f2b_banned="$(fail2ban-client status sshd 2>/dev/null | awk -F: '/Currently banned/ {gsub(/ /,"",$2); print $2}' || echo '0')"
+    ufw_state="${ufw_state:-unknown}"
+    f2b_banned="${f2b_banned:-0}"
+    printf '%s %s\n' "$ufw_state" "$f2b_banned" > "$slow_cache" 2>/dev/null || true
+fi
+ufw_state="${ufw_state:-unknown}"
 f2b_banned="${f2b_banned:-0}"
 
 # Stack env metadata

@@ -20,7 +20,7 @@ _render_dashboard_once() {
     # Рендерим весь кадр в буфер, затем выводим одним махом
     local frame
     frame="$(
-        AGH_NO_CLEAR=1 draw_header "Живой мониторинг (автообновление 3 сек)"
+        AGH_NO_CLEAR=1 draw_header "Живой мониторинг (автообновление 5 сек)"
 
         # --- Блок 1: Состояние сервера и контейнеров ---
         echo -e "${C_BOLD} [1] СИСТЕМНЫЕ РЕСУРСЫ И ЗАЩИТА СЕРВЕРА${C_NC}"
@@ -157,7 +157,7 @@ show_live_dashboard() {
     while true; do
         _render_dashboard_once
         local key=""
-        if read -rsn1 -t 3 key; then
+        if read -rsn1 -t 5 key; then
             case "$key" in
                 q|Q|й|Й) break ;;
                 r|R|к|К) continue ;;
