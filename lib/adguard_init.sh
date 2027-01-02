@@ -172,10 +172,15 @@ step_init_adguard() {
 
     # 3. Настройка DNS (шифрованные апстримы, DNSSEC, Rate Limit, Trusted Proxies)
     log_info "Применяю настройки DNS (шифрованные апстримы, DNSSEC, Rate Limit = 20)..."
-    local upstreams_json dns_payload
+    local upstreams_json rl_wl_json dns_payload
     upstreams_json="$(build_upstreams_json "${SELECTED_UPSTREAMS:-yandex_common}")"
+    rl_wl_json='[]'
+    if [[ "${PORT53_POLICY:-closed}" == "office" && -n "${OFFICE_CIDR:-}" ]]; then
+        rl_wl_json="$(jq -n --arg c "$OFFICE_CIDR" '[$c]')"
+    fi
     dns_payload="$(jq -n \
         --argjson upstreams "$upstreams_json" \
+        --argjson rl_wl "$rl_wl_json" \
         '{
             upstream_dns: $upstreams,
             bootstrap_dns: ["77.88.8.8", "77.88.8.1", "1.1.1.1"],
@@ -183,6 +188,7 @@ step_init_adguard() {
             upstream_mode: "load_balance",
             dnssec_enabled: true,
             ratelimit: 20,
+            ratelimit_whitelist: $rl_wl,
             ratelimit_subnet_len_ipv4: 24,
             ratelimit_subnet_len_ipv6: 56,
             blocking_mode: "default",
@@ -196,21 +202,26 @@ step_init_adguard() {
     }
     log_ok "Настройки DNS и защита от DDoS (RateLimit + DNSSEC) применены."
 
-    # 4. Настройка TLS в AdGuard Home (DoT 853, DoQ 784, allow_unencrypted_doh для Nginx)
+    # 4. Настройка TLS в AdGuard Home (DoH через Nginx + опционально DoT 853 / DoQ 784)
     if [[ "${NET_MODE:-lan}" == "domain" && -n "${DOMAIN_NAME:-}" ]]; then
-        log_info "Включаю шифрование DNS (DoT 853, DoQ 784, DoH через Nginx)..."
+        local dot_port=853 doq_port=784
+        [[ "${ENABLE_DOT:-true}" == "false" ]] && dot_port=0
+        [[ "${ENABLE_DOQ:-true}" == "false" ]] && doq_port=0
+        log_info "Включаю шифрование DNS (DoH 443, DoT=${dot_port}, DoQ=${doq_port})..."
         local tls_payload
         tls_payload="$(jq -n \
             --arg domain "$DOMAIN_NAME" \
             --arg cert "$CERT_PATH" \
             --arg key "$KEY_PATH" \
+            --argjson dot "$dot_port" \
+            --argjson doq "$doq_port" \
             '{
                 enabled: true,
                 server_name: $domain,
                 force_https: false,
                 port_https: 0,
-                port_dns_over_tls: 853,
-                port_dns_over_quic: 784,
+                port_dns_over_tls: $dot,
+                port_dns_over_quic: $doq,
                 port_dnscrypt: 0,
                 allow_unencrypted_doh: true,
                 serve_plain_dns: true,
@@ -223,7 +234,7 @@ step_init_adguard() {
             return 1
         }
         enable_insecure_doh_in_agh || return 1
-        log_ok "DoH (через Nginx 443), DoT (853) и DoQ (784) активированы."
+        log_ok "Шифрование DNS активировано (DoH 443, DoT=${dot_port}, DoQ=${doq_port})."
     fi
 
     # 5. Настройка корпоративных блок-листов и Safe Browsing

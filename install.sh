@@ -232,9 +232,26 @@ collect_parameters() {
                 *) log_error "Введите 1, 2 или 3." ;;
             esac
         done
+
+        # Выбор шифрованных протоколов (минимизация открытых портов)
+        echo ""
+        echo -e "${C_BOLD}   Шифрованные протоколы DNS (минимизация открытых портов):${C_NC}"
+        echo "   [1] Только DoH (порт 443 через Nginx — самый популярный, минимум открытых портов)"
+        echo "   [2] Все шифрованные: DoH (443) + DoT (853) + DoQ (784) — для Android и роутеров"
+        local enc_choice=""
+        while true; do
+            read -rp "Выбор [2]: " enc_choice || die "Ввод прерван."
+            case "${enc_choice:-2}" in
+                1) ENABLE_DOT="false"; ENABLE_DOQ="false"; break ;;
+                2) ENABLE_DOT="true";  ENABLE_DOQ="true";  break ;;
+                *) log_error "Введите 1 или 2." ;;
+            esac
+        done
     else
         SSL_MODE="selfsigned"
         PORT53_POLICY="lan"
+        ENABLE_DOT="false"
+        ENABLE_DOQ="false"
         SERVER_IP="$LOCAL_IP"
     fi
 
@@ -346,6 +363,8 @@ persist_stack_config() {
     set_env_var "$STACK_ENV" "LETS_EMAIL" "$LETS_EMAIL"
     set_env_var "$STACK_ENV" "PORT53_POLICY" "$PORT53_POLICY"
     set_env_var "$STACK_ENV" "OFFICE_CIDR" "${OFFICE_CIDR:-}"
+    set_env_var "$STACK_ENV" "ENABLE_DOT" "${ENABLE_DOT:-true}"
+    set_env_var "$STACK_ENV" "ENABLE_DOQ" "${ENABLE_DOQ:-true}"
     set_env_var "$STACK_ENV" "SSH_PORT" "$SSH_PORT"
     set_env_var "$STACK_ENV" "SERVER_IP" "$SERVER_IP"
     set_env_var "$STACK_ENV" "SELECTED_UPSTREAMS" "$SELECTED_UPSTREAMS"

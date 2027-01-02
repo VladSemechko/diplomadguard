@@ -673,8 +673,9 @@ CHECK_P53
         case "$ch" in
             1)
                 if apply_port53_policy "$target" "closed"; then
+                    agh_api POST "/control/dns_config" '{"ratelimit_whitelist":[]}' >/dev/null 2>&1 || true
                     [[ "$target" == "local" ]] && load_stack_env
-                    log_ok "Порт 53 закрыт снаружи в UFW. Шифрованные DoH/DoT/DoQ работают как прежде."
+                    log_ok "Порт 53 закрыт снаружи в UFW. Шифрованные протоколы работают как прежде."
                 else
                     log_error "Не удалось обновить правила UFW."
                 fi
@@ -686,6 +687,7 @@ CHECK_P53
                 [[ -n "$ssh_ip" ]] && validate_ipv4 "$ssh_ip" && hint=" [${ssh_ip}]"
                 echo ""
                 echo -e "  ${C_GRAY}Укажите белый IP роутера/офиса или CIDR (например 203.0.113.10 или 203.0.113.0/24).${C_NC}"
+                echo -e "  ${C_GRAY}Для этого IP автоматически будет снят Rate Limit (ratelimit_whitelist), чтобы офис не упирался в 20 запр/с.${C_NC}"
                 local input_cidr=""
                 read -rp "IP / CIDR${hint}: " input_cidr || continue
                 input_cidr="${input_cidr:-${ssh_ip:-}}"
@@ -695,8 +697,11 @@ CHECK_P53
                     continue
                 fi
                 if apply_port53_policy "$target" "office" "$input_cidr"; then
+                    local rl_payload
+                    rl_payload="$(jq -n --arg c "$input_cidr" '{ratelimit:20, ratelimit_whitelist:[$c]}')"
+                    agh_api POST "/control/dns_config" "$rl_payload" >/dev/null 2>&1 || true
                     [[ "$target" == "local" ]] && load_stack_env
-                    log_ok "Порт 53 (TCP/UDP) открыт только для ${input_cidr}."
+                    log_ok "Порт 53 (TCP/UDP) открыт только для ${input_cidr} (лимит скорости для офиса снят)."
                     echo -e "  ${C_GRAY}Теперь в настройках роутера можно указать IP DNS: ${SERVER_IP:-<IP_сервера>}${C_NC}"
                 else
                     log_error "Не удалось обновить правила UFW."
@@ -706,10 +711,12 @@ CHECK_P53
             3)
                 echo ""
                 log_warn "ВНИМАНИЕ: открытый порт 53 на VPS делает сервер видимым для сканеров (Open Resolver / DNS Amplification)."
+                echo -e "  ${C_GRAY}Для защиты от DDoS при открытии для всех принудительно включается Rate Limit = 20 запр/с.${C_NC}"
                 if ask_yes_no "Точно открыть порт 53 (TCP/UDP) для всего интернета?" "N"; then
                     if apply_port53_policy "$target" "open"; then
+                        agh_api POST "/control/dns_config" '{"ratelimit":20,"ratelimit_whitelist":[]}' >/dev/null 2>&1 || true
                         [[ "$target" == "local" ]] && load_stack_env
-                        log_ok "Порт 53 (TCP/UDP) открыт для всех (действует Rate Limit из настроек DNS)."
+                        log_ok "Порт 53 (TCP/UDP) открыт для всех (принудительно включён Rate Limit = 20 запр/с)."
                     else
                         log_error "Не удалось обновить правила UFW."
                     fi
@@ -721,26 +728,109 @@ CHECK_P53
     done
 }
 
-# --- 3. Протоколы, шифрование и сеть (TLS/DoH/DoT/DoQ + порт 53 UFW + перезапуск) ---
+# --- Переключение шифрованного протокола DoT (853/tcp) или DoQ (784/udp) в AdGuard Home + UFW ---
+toggle_encrypted_proto() {
+    local target="$1"
+    local proto="$2"   # dot | doq
+    local tls
+    tls="$(agh_api GET "/control/tls/status" 2>/dev/null || echo '{}')"
+    local tls_en
+    tls_en="$(echo "$tls" | jq -r '.enabled // false')"
+    if [[ "$tls_en" != "true" ]]; then
+        log_error "TLS в AdGuard Home не включён (доступно только в режиме с доменом и SSL)."
+        return 1
+    fi
+
+    local cur_dot cur_doq new_dot new_doq port_num proto_l4 env_key new_flag comment
+    cur_dot="$(echo "$tls" | jq -r '.port_dns_over_tls // 0')"
+    cur_doq="$(echo "$tls" | jq -r '.port_dns_over_quic // 0')"
+    new_dot="$cur_dot"
+    new_doq="$cur_doq"
+
+    if [[ "$proto" == "dot" ]]; then
+        port_num=853; proto_l4="tcp"; env_key="ENABLE_DOT"; comment="DoT"
+        if (( cur_dot > 0 )); then new_dot=0; new_flag="false"; else new_dot=853; new_flag="true"; fi
+    else
+        port_num=784; proto_l4="udp"; env_key="ENABLE_DOQ"; comment="DoQ"
+        if (( cur_doq > 0 )); then new_doq=0; new_flag="false"; else new_doq=784; new_flag="true"; fi
+    fi
+
+    local payload
+    payload="$(echo "$tls" | jq --argjson dot "$new_dot" --argjson doq "$new_doq" '{
+        enabled: .enabled,
+        server_name: .server_name,
+        force_https: false,
+        port_https: (.port_https // 0),
+        port_dns_over_tls: $dot,
+        port_dns_over_quic: $doq,
+        port_dnscrypt: (.port_dnscrypt // 0),
+        serve_plain_dns: (.serve_plain_dns // true),
+        certificate_path: .certificate_path,
+        private_key_path: .private_key_path,
+        strict_sni_check: (.strict_sni_check // false)
+    }')"
+
+    agh_api POST "/control/tls/configure" "$payload" >/dev/null || {
+        log_error "Не удалось обновить конфигурацию TLS в AdGuard Home."
+        return 1
+    }
+
+    node_exec_stdin "$target" "$port_num" "$proto_l4" "$new_flag" "$env_key" "$comment" <<'REMOTE_PROTO'
+set -euo pipefail
+source /opt/adguard-stack/lib/common.sh
+PORT="$1"; L4="$2"; ENABLED="$3"; ENV_KEY="$4"; COMMENT="$5"
+if command -v ufw >/dev/null 2>&1; then
+    if [[ "$ENABLED" == "true" ]]; then
+        ufw allow "${PORT}/${L4}" comment "$COMMENT" >/dev/null 2>&1 || true
+    else
+        ufw --force delete allow "${PORT}/${L4}" >/dev/null 2>&1 || true
+    fi
+    ufw reload >/dev/null 2>&1 || true
+    rm -f /run/agh_slow_metrics.cache 2>/dev/null || true
+fi
+set_env_var "$STACK_ENV" "$ENV_KEY" "$ENABLED"
+REMOTE_PROTO
+
+    [[ "$target" == "local" ]] && load_stack_env
+    if [[ "$new_flag" == "true" ]]; then
+        log_ok "${comment} (${port_num}/${proto_l4}) ВКЛЮЧЁН в AdGuard Home и открыт в UFW."
+    else
+        log_warn "${comment} (${port_num}/${proto_l4}) ОТКЛЮЧЁН в AdGuard Home и закрыт в UFW."
+    fi
+}
+
+# --- 3. Протоколы, шифрование и сеть (DoH/DoT/DoQ + порт 53 UFW + перезапуск) ---
 _submenu_protocols_network() {
+    local target="${ACTIVE_NODE:-local}"
     while true; do
         draw_header "Настройки -> Протоколы и сеть"
-        local tls
+        local tls dot_p doq_p dot_st doq_st
         tls="$(agh_api GET "/control/tls/status" 2>/dev/null || echo '{}')"
-        echo "  TLS включён:   $(echo "$tls" | jq -r '.enabled // false') | Домен: $(echo "$tls" | jq -r '.server_name // "—"')"
-        echo "  DoT / DoQ:     $(echo "$tls" | jq -r '.port_dns_over_tls // 0') / $(echo "$tls" | jq -r '.port_dns_over_quic // 0') | Сертификат валиден: $(echo "$tls" | jq -r '.valid_cert // false')"
-        echo "  Порт 53 (UFW): ${PORT53_POLICY:-closed}${OFFICE_CIDR:+ (${OFFICE_CIDR})}"
+        dot_p="$(echo "$tls" | jq -r '.port_dns_over_tls // 0')"
+        doq_p="$(echo "$tls" | jq -r '.port_dns_over_quic // 0')"
+        dot_st="${C_RED}ВЫКЛ${C_NC}"; (( dot_p > 0 )) && dot_st="${C_GREEN}ВКЛ (порт ${dot_p}/tcp)${C_NC}"
+        doq_st="${C_RED}ВЫКЛ${C_NC}"; (( doq_p > 0 )) && doq_st="${C_GREEN}ВКЛ (порт ${doq_p}/udp)${C_NC}"
+
+        echo -e "  TLS / Домен:      $(echo "$tls" | jq -r '.server_name // "—"') (сертификат валиден: $(echo "$tls" | jq -r '.valid_cert // false'))"
+        echo -e "  DoH (443/tcp):    ${C_GREEN}ВКЛ${C_NC} (через Nginx /dns-query)"
+        echo -e "  DoT (853/tcp):    ${dot_st}"
+        echo -e "  DoQ (784/udp):    ${doq_st}"
+        echo -e "  Обычный DNS (53): ${PORT53_POLICY:-closed}${OFFICE_CIDR:+ (${OFFICE_CIDR})}"
         echo ""
-        echo "  [1] Доступ к обычному DNS (порт 53 / UFW — для TP-Link и роутеров без DoH)"
-        echo "  [2] Перезапустить контейнер AdGuard Home (agh-dns)"
+        echo "  [1] Включить / выключить DoT (853/tcp — AdGuard Home + UFW)"
+        echo "  [2] Включить / выключить DoQ (784/udp — AdGuard Home + UFW)"
+        echo "  [3] Доступ к обычному DNS (порт 53 / UFW + авто-лимиты)"
+        echo "  [4] Перезапустить контейнер AdGuard Home (agh-dns)"
         echo "  [0] Назад"
         echo ""
         local sc=""
         read -rp "Выбор: " sc || return 0
         case "$sc" in
-            1) _submenu_port53_access ;;
-            2)
-                node_exec_stdin "${ACTIVE_NODE:-local}" <<< "docker restart ${AGH_CONTAINER}" >/dev/null && log_ok "Контейнер перезапущен."
+            1) toggle_encrypted_proto "$target" "dot"; pause_prompt ;;
+            2) toggle_encrypted_proto "$target" "doq"; pause_prompt ;;
+            3) _submenu_port53_access ;;
+            4)
+                node_exec_stdin "$target" <<< "docker restart ${AGH_CONTAINER}" >/dev/null && log_ok "Контейнер перезапущен."
                 pause_prompt
                 ;;
             0|"") return 0 ;;

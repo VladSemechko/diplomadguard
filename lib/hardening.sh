@@ -226,10 +226,14 @@ EOF
     ufw allow 80/tcp  comment 'HTTP-ACME-Redirect' >/dev/null
     ufw allow 443/tcp comment 'HTTPS-DoH-WebProxy' >/dev/null
 
-    # DoT и DoQ (только в режиме с доменом и SSL)
+    # DoT и DoQ (только в режиме с доменом и если не отключены при установке)
     if [[ "${NET_MODE:-lan}" == "domain" ]]; then
-        ufw allow 853/tcp comment 'DoT' >/dev/null
-        ufw allow 784/udp comment 'DoQ' >/dev/null
+        if [[ "${ENABLE_DOT:-true}" != "false" ]]; then
+            ufw allow 853/tcp comment 'DoT' >/dev/null
+        fi
+        if [[ "${ENABLE_DOQ:-true}" != "false" ]]; then
+            ufw allow 784/udp comment 'DoQ' >/dev/null
+        fi
     fi
 
     # Политика порта 53 (защита от Open Resolver на VPS!)
