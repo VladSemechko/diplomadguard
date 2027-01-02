@@ -253,6 +253,7 @@ EOF
 
     # Временный порт 3000 не открываем вообще — wizard работает строго на 127.0.0.1
     ufw --force enable >/dev/null
+    systemctl enable ufw >/dev/null 2>&1 || true
 
     # Если SSH-порт был изменён, оставляем предупреждение про старый порт
     if [[ "$target_ssh_port" != "$current_ssh_port" ]]; then
@@ -284,6 +285,24 @@ APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
 EOF
     systemctl enable --now unattended-upgrades >/dev/null 2>&1 || true
+
+    # 3.5 Авто-swap 2 ГБ на серверах с < 1.8 ГБ ОЗУ (защита от OOM при обновлении фильтров)
+    local ram_mb swap_mb free_mb
+    ram_mb="$(free -m | awk '/^Mem:/ {print $2}')"
+    swap_mb="$(free -m | awk '/^Swap:/ {print $2}')"
+    free_mb="$(df -Pm / | awk 'NR==2 {print $4}')"
+    if (( ${ram_mb:-2048} < 1800 && ${swap_mb:-0} == 0 && ${free_mb:-0} >= 5120 )) && [[ ! -f /swapfile ]]; then
+        log_info "Обнаружено ${ram_mb} МБ ОЗУ без swap — создаю 2 ГБ /swapfile для стабильной работы фильтров..."
+        if fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none; then
+            chmod 600 /swapfile
+            mkswap /swapfile >/dev/null
+            swapon /swapfile
+            grep -q '^/swapfile ' /etc/fstab 2>/dev/null || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+            echo 'vm.swappiness=20' > /etc/sysctl.d/99-adguard-swap.conf
+            sysctl -p /etc/sysctl.d/99-adguard-swap.conf >/dev/null 2>&1 || true
+            log_ok "Создан файл подкачки 2 ГБ (/swapfile, swappiness=20)."
+        fi
+    fi
 }
 
 verify_hardening_os() {

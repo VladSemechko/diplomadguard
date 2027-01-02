@@ -8,32 +8,69 @@ if [[ -n "${_AGH_SETTINGS_LOADED:-}" ]]; then
 fi
 _AGH_SETTINGS_LOADED=1
 
-# --- 1. Управление защитой DNS ---
-_submenu_protection() {
+# --- 1. Основные настройки (как в веб-панели: Защита, Антифишинг, Род. контроль, Безоп. поиск, Статистика) ---
+_submenu_general_settings() {
     while true; do
-        draw_header "Управление защитой DNS"
-        local st prot
+        draw_header "Настройки -> Основные"
+        local st prot sb par ss
         st="$(agh_api GET "/control/status" 2>/dev/null || echo '{}')"
         prot="$(echo "$st" | jq -r '.protection_enabled // false')"
+        sb="$(agh_api GET "/control/safebrowsing/status" 2>/dev/null | jq -r '.enabled // false')"
+        par="$(agh_api GET "/control/parental/status" 2>/dev/null | jq -r '.enabled // false')"
+        ss="$(agh_api GET "/control/safesearch/status" 2>/dev/null | jq -r '.enabled // false')"
+
         if [[ "$prot" == "true" ]]; then
-            echo -e "  Текущее состояние: ${C_GREEN}${C_BOLD}ЗАЩИТА ВКЛЮЧЕНА${C_NC}"
+            echo -e "  Фильтровать запросы (Защита DNS): ${C_GREEN}${C_BOLD}ВКЛЮЧЕНА${C_NC}"
         else
-            echo -e "  Текущее состояние: ${C_RED}${C_BOLD}ЗАЩИТА ВЫКЛЮЧЕНА${C_NC}"
+            echo -e "  Фильтровать запросы (Защита DNS): ${C_RED}${C_BOLD}ВЫКЛЮЧЕНА${C_NC}"
         fi
+        echo "  Антифишинг (Safe Browsing):       ${sb}"
+        echo "  Родительский контроль:            ${par}"
+        echo "  Безопасный поиск:                 ${ss}"
         echo ""
-        echo "  [1] Включить защиту"
-        echo "  [2] Приостановить защиту на 10 минут"
-        echo "  [3] Приостановить защиту на 30 минут"
-        echo "  [4] Выключить защиту полностью"
+        echo "  [1] Защита DNS: Включить"
+        echo "  [2] Защита DNS: Пауза на 10 мин"
+        echo "  [3] Защита DNS: Пауза на 30 мин"
+        echo "  [4] Защита DNS: Выключить полностью"
+        echo "  [5] Переключить Антифишинг (Safe Browsing)"
+        echo "  [6] Переключить Родительский контроль («взрослые» сайты)"
+        echo "  [7] Переключить Безопасный поиск (Яндекс/Google/YouTube)"
+        echo "  [8] Сбросить статистику запросов"
         echo "  [0] Назад"
         echo ""
         local ch=""
         read -rp "Выбор: " ch || return 0
         case "$ch" in
-            1) agh_api POST "/control/protection" '{"enabled":true}' >/dev/null && log_ok "Защита включена." ;;
+            1) agh_api POST "/control/protection" '{"enabled":true}' >/dev/null && log_ok "Защита DNS включена." ;;
             2) agh_api POST "/control/protection" '{"enabled":false,"duration":600000}' >/dev/null && log_warn "Защита приостановлена на 10 мин." ;;
             3) agh_api POST "/control/protection" '{"enabled":false,"duration":1800000}' >/dev/null && log_warn "Защита приостановлена на 30 мин." ;;
             4) agh_api POST "/control/protection" '{"enabled":false}' >/dev/null && log_warn "Защита отключена." ;;
+            5)
+                if [[ "$sb" == "true" ]]; then
+                    agh_api POST "/control/safebrowsing/disable" >/dev/null && log_warn "Антифишинг (Safe Browsing) отключён."
+                else
+                    agh_api POST "/control/safebrowsing/enable" >/dev/null && log_ok "Антифишинг (Safe Browsing) включён."
+                fi
+                ;;
+            6)
+                if [[ "$par" == "true" ]]; then
+                    agh_api POST "/control/parental/disable" >/dev/null && log_warn "Родительский контроль отключён."
+                else
+                    agh_api POST "/control/parental/enable" >/dev/null && log_ok "Родительский контроль включён."
+                fi
+                ;;
+            7)
+                local cur_ss new_en upd_ss
+                cur_ss="$(agh_api GET "/control/safesearch/status" 2>/dev/null || echo '{"enabled":false}')"
+                new_en="true"; [[ "$ss" == "true" ]] && new_en="false"
+                upd_ss="$(echo "$cur_ss" | jq --argjson en "$new_en" '.enabled = $en')"
+                agh_api PUT "/control/safesearch/settings" "$upd_ss" >/dev/null && log_ok "Безопасный поиск = ${new_en}"
+                ;;
+            8)
+                if ask_yes_no "Сбросить всю статистику запросов?" "N"; then
+                    agh_api POST "/control/stats_reset" >/dev/null && log_ok "Статистика сброшена."
+                fi
+                ;;
             0|"") return 0 ;;
         esac
         pause_prompt
@@ -239,26 +276,29 @@ _submenu_blocked_services() {
     done
 }
 
-# --- 6. Настройки DNS (апстримы, DNSSEC, RateLimit, кэш, тест) ---
+# --- 2. Настройки DNS (апстримы, режим, DNSSEC, RateLimit, кэш, тест) ---
 _submenu_dns_settings() {
     while true; do
-        draw_header "Настройки DNS (апстримы, DNSSEC, RateLimit, кэш)"
+        draw_header "Настройки -> DNS"
         local info
         info="$(agh_api GET "/control/dns_info" 2>/dev/null || echo '{}')"
 
+        echo -e "  ${C_BOLD}Режим Upstream:${C_NC} $(echo "$info" | jq -r '.upstream_mode // "load_balance"')"
         echo -e "  ${C_BOLD}Апстрим DNS:${C_NC}"
         echo "$info" | jq -r '(.upstream_dns // [])[] | "    • " + .'
-        echo -e "  ${C_BOLD}Bootstrap DNS:${C_NC} $(echo "$info" | jq -r '(.bootstrap_dns // []) | join(", ")')"
-        echo -e "  ${C_BOLD}DNSSEC:${C_NC}        $(echo "$info" | jq -r '.dnssec_enabled // false')"
-        echo -e "  ${C_BOLD}Rate Limit:${C_NC}    $(echo "$info" | jq -r '.ratelimit // 0') запр/с"
-        echo -e "  ${C_BOLD}Режим блок.:${C_NC}   $(echo "$info" | jq -r '.blocking_mode // "default"')"
-        echo -e "  ${C_BOLD}Кэш (байт):${C_NC}    $(echo "$info" | jq -r '.cache_size // 0') (optimistic: $(echo "$info" | jq -r '.cache_optimistic // false'))"
+        echo -e "  ${C_BOLD}Bootstrap DNS:${C_NC}  $(echo "$info" | jq -r '(.bootstrap_dns // []) | join(", ")')"
+        echo -e "  ${C_BOLD}DNSSEC:${C_NC}         $(echo "$info" | jq -r '.dnssec_enabled // false')"
+        echo -e "  ${C_BOLD}Rate Limit:${C_NC}     $(echo "$info" | jq -r '.ratelimit // 0') запр/с"
+        echo -e "  ${C_BOLD}Режим блок.:${C_NC}    $(echo "$info" | jq -r '.blocking_mode // "default"')"
+        echo -e "  ${C_BOLD}Кэш (байт):${C_NC}     $(echo "$info" | jq -r '.cache_size // 0') (optimistic: $(echo "$info" | jq -r '.cache_optimistic // false'))"
         echo ""
         echo "  [1] Изменить список Upstream DNS"
-        echo "  [2] Переключить DNSSEC (вкл/выкл)"
-        echo "  [3] Изменить Rate Limit (защита от DDoS)"
-        echo "  [4] Изменить режим блокировки (default / null_ip / nxdomain / refused)"
-        echo "  [5] Протестировать текущие апстримы (/control/test_upstream_dns)"
+        echo "  [2] Изменить режим Upstream (load_balance / parallel / fastest_addr)"
+        echo "  [3] Переключить DNSSEC (вкл/выкл)"
+        echo "  [4] Изменить Rate Limit (защита от DDoS)"
+        echo "  [5] Изменить режим блокировки (default / null_ip / nxdomain / refused)"
+        echo "  [6] Очистить DNS-кэш"
+        echo "  [7] Протестировать текущие апстримы (/control/test_upstream_dns)"
         echo "  [0] Назад"
         echo ""
         local ch=""
@@ -290,19 +330,34 @@ _submenu_dns_settings() {
                 pause_prompt
                 ;;
             2)
+                echo "   [1] load_balance  — распределение нагрузки (по умолчанию)"
+                echo "   [2] parallel      — параллельные запросы (минимальная задержка)"
+                echo "   [3] fastest_addr  — выбор самого быстрого IP-адреса"
+                read -rp "Режим [1]: " um_ch || continue
+                local um="load_balance"
+                case "${um_ch:-1}" in
+                    1) um="load_balance" ;;
+                    2) um="parallel" ;;
+                    3) um="fastest_addr" ;;
+                    *) log_error "Неверный выбор."; pause_prompt; continue ;;
+                esac
+                agh_api POST "/control/dns_config" "{\"upstream_mode\":\"${um}\"}" >/dev/null && log_ok "Режим Upstream = ${um}"
+                pause_prompt
+                ;;
+            3)
                 local cur new_val
                 cur="$(echo "$info" | jq -r '.dnssec_enabled // false')"
                 new_val="true"; [[ "$cur" == "true" ]] && new_val="false"
                 agh_api POST "/control/dns_config" "{\"dnssec_enabled\":${new_val}}" >/dev/null && log_ok "DNSSEC = ${new_val}"
                 pause_prompt
                 ;;
-            3)
+            4)
                 read -rp "Лимит запросов в секунду от одного клиента (0 = без лимита, рек. 20): " rl || continue
                 [[ "$rl" =~ ^[0-9]+$ ]] || { log_error "Введите целое число."; pause_prompt; continue; }
                 agh_api POST "/control/dns_config" "{\"ratelimit\":${rl}}" >/dev/null && log_ok "Rate Limit = ${rl}"
                 pause_prompt
                 ;;
-            4)
+            5)
                 read -rp "Режим (default / null_ip / nxdomain / refused): " bm || continue
                 case "$bm" in
                     default|null_ip|nxdomain|refused)
@@ -312,7 +367,11 @@ _submenu_dns_settings() {
                 esac
                 pause_prompt
                 ;;
-            5)
+            6)
+                agh_api POST "/control/cache_clear" >/dev/null && log_ok "DNS-кэш очищен." || log_error "Ошибка очистки кэша."
+                pause_prompt
+                ;;
+            7)
                 local test_p resp
                 test_p="$(echo "$info" | jq '{upstream_dns, bootstrap_dns}')"
                 resp="$(agh_api POST "/control/test_upstream_dns" "$test_p" 2>/dev/null || echo '{}')"
@@ -325,56 +384,10 @@ _submenu_dns_settings() {
     done
 }
 
-# --- 7. Safe Browsing, Safe Search, Родительский контроль ---
-_submenu_safety_features() {
-    while true; do
-        draw_header "Защитные функции фильтрации"
-        local sb par ss
-        sb="$(agh_api GET "/control/safebrowsing/status" 2>/dev/null | jq -r '.enabled // false')"
-        par="$(agh_api GET "/control/parental/status" 2>/dev/null | jq -r '.enabled // false')"
-        ss="$(agh_api GET "/control/safesearch/status" 2>/dev/null | jq -r '.enabled // false')"
-
-        echo "  [1] Safe Browsing (блокировка фишинга/малвари):  ${sb}"
-        echo "  [2] Родительский контроль («взрослые» сайты):    ${par}"
-        echo "  [3] Безопасный поиск (Яндекс/Google/YouTube):    ${ss}"
-        echo "  [0] Назад"
-        echo ""
-        local ch=""
-        read -rp "Выберите пункт для переключения: " ch || return 0
-        case "$ch" in
-            1)
-                if [[ "$sb" == "true" ]]; then
-                    agh_api POST "/control/safebrowsing/disable" >/dev/null && log_warn "Safe Browsing отключён."
-                else
-                    agh_api POST "/control/safebrowsing/enable" >/dev/null && log_ok "Safe Browsing включён."
-                fi
-                pause_prompt
-                ;;
-            2)
-                if [[ "$par" == "true" ]]; then
-                    agh_api POST "/control/parental/disable" >/dev/null && log_warn "Родительский контроль отключён."
-                else
-                    agh_api POST "/control/parental/enable" >/dev/null && log_ok "Родительский контроль включён."
-                fi
-                pause_prompt
-                ;;
-            3)
-                local cur_ss new_en upd_ss
-                cur_ss="$(agh_api GET "/control/safesearch/status" 2>/dev/null || echo '{"enabled":false}')"
-                new_en="true"; [[ "$ss" == "true" ]] && new_en="false"
-                upd_ss="$(echo "$cur_ss" | jq --argjson en "$new_en" '.enabled = $en')"
-                agh_api PUT "/control/safesearch/settings" "$upd_ss" >/dev/null && log_ok "Safe Search = ${new_en}"
-                pause_prompt
-                ;;
-            0|"") return 0 ;;
-        esac
-    done
-}
-
-# --- 8. DNS-перезаписи (локальные домены офиса) ---
+# --- Перенаправления DNS (локальные домены офиса / DNS Rewrites) ---
 _submenu_rewrites() {
     while true; do
-        draw_header "DNS-перезаписи (локальные корпоративные домены)"
+        draw_header "Фильтры -> Перенаправления DNS"
         local list
         list="$(agh_api GET "/control/rewrite/list" 2>/dev/null || echo '[]')"
         local count
@@ -441,8 +454,10 @@ _submenu_clients_access() {
         echo ""
         echo "  [1] Добавить постоянного клиента (имя + IP/CIDR)"
         echo "  [2] Удалить постоянного клиента по имени"
-        echo "  [3] Заблокировать IP-адрес клиента (disallowed_clients)"
-        echo "  [4] Снять блокировку IP-адреса клиента"
+        echo "  [3] Заблокировать IP/CIDR клиента (disallowed_clients)"
+        echo "  [4] Снять блокировку IP/CIDR клиента"
+        echo "  [5] Добавить в Разрешённые клиенты (allowed_clients — строгий белый список)"
+        echo "  [6] Убрать из Разрешённых клиентов (allowed_clients)"
         echo "  [0] Назад"
         echo ""
         local ch=""
@@ -483,6 +498,23 @@ _submenu_clients_access() {
                 local upd
                 upd="$(echo "$acc_json" | jq --arg ip "$bip" '.disallowed_clients = ((.disallowed_clients // []) | map(select(. != $ip)))')"
                 agh_api POST "/control/access/set" "$upd" >/dev/null && log_ok "Блокировка снята." || log_error "Ошибка."
+                pause_prompt
+                ;;
+            5)
+                log_warn "ВНИМАНИЕ: если allowed_clients не пуст, сервер будет отвечать ТОЛЬКО этим клиентам!"
+                read -rp "IP/CIDR/ClientID для разрешения: " aip || continue
+                [[ -n "$aip" ]] || continue
+                local upd
+                upd="$(echo "$acc_json" | jq --arg ip "$aip" '.allowed_clients = (((.allowed_clients // []) + [$ip]) | unique)')"
+                agh_api POST "/control/access/set" "$upd" >/dev/null && log_ok "Клиент ${aip} добавлен в allowed_clients." || log_error "Ошибка."
+                pause_prompt
+                ;;
+            6)
+                read -rp "IP/CIDR/ClientID для удаления из allowed_clients: " aip || continue
+                [[ -n "$aip" ]] || continue
+                local upd
+                upd="$(echo "$acc_json" | jq --arg ip "$aip" '.allowed_clients = ((.allowed_clients // []) | map(select(. != $ip)))')"
+                agh_api POST "/control/access/set" "$upd" >/dev/null && log_ok "Клиент ${aip} убран из allowed_clients." || log_error "Ошибка."
                 pause_prompt
                 ;;
             0|"") return 0 ;;
@@ -567,6 +599,8 @@ case "$POLICY" in
         ;;
 esac
 
+ufw --force enable >/dev/null 2>&1 || true
+systemctl enable ufw >/dev/null 2>&1 || true
 ufw reload >/dev/null 2>&1 || true
 rm -f /run/agh_slow_metrics.cache 2>/dev/null || true
 
@@ -687,60 +721,63 @@ CHECK_P53
     done
 }
 
-# --- Главное меню настроек ---
+# --- 3. Протоколы, шифрование и сеть (TLS/DoH/DoT/DoQ + порт 53 UFW + перезапуск) ---
+_submenu_protocols_network() {
+    while true; do
+        draw_header "Настройки -> Протоколы и сеть"
+        local tls
+        tls="$(agh_api GET "/control/tls/status" 2>/dev/null || echo '{}')"
+        echo "  TLS включён:   $(echo "$tls" | jq -r '.enabled // false') | Домен: $(echo "$tls" | jq -r '.server_name // "—"')"
+        echo "  DoT / DoQ:     $(echo "$tls" | jq -r '.port_dns_over_tls // 0') / $(echo "$tls" | jq -r '.port_dns_over_quic // 0') | Сертификат валиден: $(echo "$tls" | jq -r '.valid_cert // false')"
+        echo "  Порт 53 (UFW): ${PORT53_POLICY:-closed}${OFFICE_CIDR:+ (${OFFICE_CIDR})}"
+        echo ""
+        echo "  [1] Доступ к обычному DNS (порт 53 / UFW — для TP-Link и роутеров без DoH)"
+        echo "  [2] Перезапустить контейнер AdGuard Home (agh-dns)"
+        echo "  [0] Назад"
+        echo ""
+        local sc=""
+        read -rp "Выбор: " sc || return 0
+        case "$sc" in
+            1) _submenu_port53_access ;;
+            2)
+                node_exec_stdin "${ACTIVE_NODE:-local}" <<< "docker restart ${AGH_CONTAINER}" >/dev/null && log_ok "Контейнер перезапущен."
+                pause_prompt
+                ;;
+            0|"") return 0 ;;
+        esac
+    done
+}
+
+# --- Главное меню настроек (структура 1-в-1 как в веб-панели AdGuard Home) ---
 menu_settings() {
     while true; do
-        draw_header "Управление настройками AdGuard Home (REST API)"
-        echo "  [1] Защита DNS (Вкл / Выкл / Пауза)"
-        echo "  [2] Чёрные списки DNS (фильтры рекламы, малвари, фишинга)"
-        echo "  [3] Белые списки DNS (исключения)"
-        echo "  [4] Пользовательские правила фильтрации"
-        echo "  [5] Блокировка сервисов (TikTok, YouTube, торренты и др.)"
-        echo "  [6] Настройки DNS (апстримы, DNSSEC, Rate Limit, режим блокировки)"
-        echo "  [7] Защитные функции (Safe Browsing, Родительский контроль, Safe Search)"
-        echo "  [8] DNS-перезаписи (корпоративные локальные домены)"
-        echo "  [9] Клиенты и контроль доступа (ACL)"
-        echo "  [10] Сбросить статистику / Статус TLS / Перезапуск контейнера DNS"
-        echo "  [11] Доступ к обычному DNS (порт 53 / UFW — для TP-Link и роутеров без DoH)"
+        draw_header "Настройки и фильтры AdGuard Home"
+        echo -e "  ${C_GRAY}── НАСТРОЙКИ ──${C_NC}"
+        echo "  [1] Основные (Защита DNS, Антифишинг, Род. контроль, Безоп. поиск, сброс стат.)"
+        echo "  [2] DNS (апстримы, режим, DNSSEC, Rate Limit, блокировка, кэш, тест)"
+        echo "  [3] Протоколы и сеть (TLS / DoH / DoT / DoQ, порт 53 в UFW, перезапуск DNS)"
+        echo "  [4] Клиенты и доступ (постоянные клиенты, разрешённые / запрещённые IP)"
+        echo ""
+        echo -e "  ${C_GRAY}── ФИЛЬТРЫ ──${C_NC}"
+        echo "  [5] Чёрные списки DNS (реклама, малварь, фишинг)"
+        echo "  [6] Белые списки DNS (исключения)"
+        echo "  [7] Перенаправления DNS (локальные корпоративные домены)"
+        echo "  [8] Заблокированные сервисы (TikTok, YouTube, торренты и др.)"
+        echo "  [9] Пользовательские правила фильтрации"
         echo "  [0] Назад"
         echo ""
         local ch=""
-        read -rp "Выберите раздел: " ch || return 0
+        read -rp "Выберите раздел [0-9]: " ch || return 0
         case "$ch" in
-            1) _submenu_protection ;;
-            2) _submenu_filter_lists false ;;
-            3) _submenu_filter_lists true ;;
-            4) _submenu_user_rules ;;
-            5) _submenu_blocked_services ;;
-            6) _submenu_dns_settings ;;
-            7) _submenu_safety_features ;;
-            8) _submenu_rewrites ;;
-            9) _submenu_clients_access ;;
-            10)
-                draw_header "Сервисные действия и TLS"
-                local tls
-                tls="$(agh_api GET "/control/tls/status" 2>/dev/null || echo '{}')"
-                echo "  TLS включён: $(echo "$tls" | jq -r '.enabled // false') | Домен: $(echo "$tls" | jq -r '.server_name // "—"')"
-                echo "  DoT порт: $(echo "$tls" | jq -r '.port_dns_over_tls // 0') | DoQ порт: $(echo "$tls" | jq -r '.port_dns_over_quic // 0') | Валидность сертификата: $(echo "$tls" | jq -r '.valid_cert // false')"
-                echo ""
-                echo "  [1] Сбросить статистику запросов"
-                echo "  [2] Перезапустить контейнер AdGuard Home (agh-dns)"
-                echo "  [0] Назад"
-                read -rp "Выбор: " sc || continue
-                case "$sc" in
-                    1)
-                        if ask_yes_no "Сбросить всю статистику?" "N"; then
-                            agh_api POST "/control/stats_reset" >/dev/null && log_ok "Статистика сброшена."
-                        fi
-                        pause_prompt
-                        ;;
-                    2)
-                        node_exec_stdin "${ACTIVE_NODE:-local}" <<< "docker restart ${AGH_CONTAINER}" >/dev/null && log_ok "Контейнер перезапущен."
-                        pause_prompt
-                        ;;
-                esac
-                ;;
-            11) _submenu_port53_access ;;
+            1) _submenu_general_settings ;;
+            2) _submenu_dns_settings ;;
+            3) _submenu_protocols_network ;;
+            4) _submenu_clients_access ;;
+            5) _submenu_filter_lists false ;;
+            6) _submenu_filter_lists true ;;
+            7) _submenu_rewrites ;;
+            8) _submenu_blocked_services ;;
+            9) _submenu_user_rules ;;
             0|"") return 0 ;;
         esac
     done

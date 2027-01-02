@@ -111,7 +111,10 @@ draw_header() {
         fi
     fi
 
-    local title="AdGuard Home Enterprise Console (agh-panel) — ${subtitle}"
+    local title="agh-panel — ${subtitle}"
+    if (( ${#title} > 72 )); then
+        title="${title:0:69}..."
+    fi
     local title_len="${#title}"
     local pad=$(( 72 - title_len ))
     (( pad < 0 )) && pad=0

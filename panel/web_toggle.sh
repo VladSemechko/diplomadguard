@@ -15,8 +15,7 @@ apply_web_panel_state() {
     local allowed_ip="${3:-any}"
     local minutes="${4:-0}"   # 0 = без автозакрытия
 
-    if [[ "$target" == "local" ]]; then
-        bash -s -- "$state" "$allowed_ip" "$minutes" <<'REMOTE_WEB'
+    node_exec_stdin "$target" "$state" "$allowed_ip" "$minutes" <<'REMOTE_WEB'
 set -euo pipefail
 source /opt/adguard-stack/lib/common.sh
 source /opt/adguard-stack/lib/docker_stack.sh
@@ -25,8 +24,11 @@ STATE="$1"
 ALLOWED_IP="$2"
 MINUTES="$3"
 
-systemctl stop agh-web-autoclose.timer >/dev/null 2>&1 || true
+# Очищаем и старые транзиентные, и постоянные таймеры автозакрытия
+systemctl disable --now agh-web-autoclose.timer >/dev/null 2>&1 || true
 systemctl stop agh-web-autoclose.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/agh-web-autoclose.timer /etc/systemd/system/agh-web-autoclose.service
+systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl reset-failed agh-web-autoclose.timer agh-web-autoclose.service >/dev/null 2>&1 || true
 
 if [[ "$STATE" == "open" ]]; then
@@ -35,10 +37,35 @@ if [[ "$STATE" == "open" ]]; then
 
     UNTIL_STR="вручную"
     if (( MINUTES > 0 )); then
+        local_cal="$(date -d "+${MINUTES} minutes" '+%Y-%m-%d %H:%M:%S')"
         UNTIL_STR="$(date -d "+${MINUTES} minutes" '+%H:%M (%d.%m)' 2>/dev/null || echo "через ${MINUTES} мин")"
-        systemd-run --unit=agh-web-autoclose --on-active="${MINUTES}m" \
-            /usr/bin/env bash -c 'source /opt/adguard-stack/lib/common.sh; source /opt/adguard-stack/lib/docker_stack.sh; write_nginx_web_access closed any; reload_nginx_container; set_env_var "$STACK_ENV" WEB_PANEL_STATE closed; set_env_var "$STACK_ENV" WEB_PANEL_ALLOWED_IP any; set_env_var "$STACK_ENV" WEB_PANEL_UNTIL closed' \
-            >/dev/null 2>&1 || true
+
+        cat > /etc/systemd/system/agh-web-autoclose.service <<'EOF'
+[Unit]
+Description=Auto-close AdGuard Home web panel in Nginx
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash -c 'source /opt/adguard-stack/lib/common.sh; source /opt/adguard-stack/lib/docker_stack.sh; write_nginx_web_access closed any; reload_nginx_container; set_env_var "$STACK_ENV" WEB_PANEL_STATE closed; set_env_var "$STACK_ENV" WEB_PANEL_ALLOWED_IP any; set_env_var "$STACK_ENV" WEB_PANEL_UNTIL closed; rm -f /etc/systemd/system/agh-web-autoclose.timer /etc/systemd/system/agh-web-autoclose.service; systemctl daemon-reload || true'
+EOF
+
+        cat > /etc/systemd/system/agh-web-autoclose.timer <<EOF
+[Unit]
+Description=Auto-close AdGuard Home web panel timer (survives reboot)
+
+[Timer]
+OnCalendar=${local_cal}
+Persistent=true
+AccuracySec=5s
+Unit=agh-web-autoclose.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+        systemctl daemon-reload
+        systemctl enable --now agh-web-autoclose.timer >/dev/null 2>&1 || true
     fi
     set_env_var "$STACK_ENV" "WEB_PANEL_STATE" "open"
     set_env_var "$STACK_ENV" "WEB_PANEL_ALLOWED_IP" "$ALLOWED_IP"
@@ -51,48 +78,6 @@ else
     set_env_var "$STACK_ENV" "WEB_PANEL_UNTIL" "closed"
 fi
 REMOTE_WEB
-    else
-        load_stack_env
-        [[ -n "${SECONDARY_HOST:-}" ]] || { log_error "Резервный узел не привязан."; return 1; }
-        local -a opts=()
-        mapfile -t opts < <(_ssh_secondary_opts)
-        ssh "${opts[@]}" "${SECONDARY_SSH_USER:-root}@${SECONDARY_HOST}" \
-            bash -s -- "$state" "$allowed_ip" "$minutes" <<'REMOTE_WEB'
-set -euo pipefail
-source /opt/adguard-stack/lib/common.sh
-source /opt/adguard-stack/lib/docker_stack.sh
-
-STATE="$1"
-ALLOWED_IP="$2"
-MINUTES="$3"
-
-systemctl stop agh-web-autoclose.timer >/dev/null 2>&1 || true
-systemctl stop agh-web-autoclose.service >/dev/null 2>&1 || true
-systemctl reset-failed agh-web-autoclose.timer agh-web-autoclose.service >/dev/null 2>&1 || true
-
-if [[ "$STATE" == "open" ]]; then
-    write_nginx_web_access "open" "$ALLOWED_IP"
-    reload_nginx_container
-
-    UNTIL_STR="вручную"
-    if (( MINUTES > 0 )); then
-        UNTIL_STR="$(date -d "+${MINUTES} minutes" '+%H:%M (%d.%m)' 2>/dev/null || echo "через ${MINUTES} мин")"
-        systemd-run --unit=agh-web-autoclose --on-active="${MINUTES}m" \
-            /usr/bin/env bash -c 'source /opt/adguard-stack/lib/common.sh; source /opt/adguard-stack/lib/docker_stack.sh; write_nginx_web_access closed any; reload_nginx_container; set_env_var "$STACK_ENV" WEB_PANEL_STATE closed; set_env_var "$STACK_ENV" WEB_PANEL_ALLOWED_IP any; set_env_var "$STACK_ENV" WEB_PANEL_UNTIL closed' \
-            >/dev/null 2>&1 || true
-    fi
-    set_env_var "$STACK_ENV" "WEB_PANEL_STATE" "open"
-    set_env_var "$STACK_ENV" "WEB_PANEL_ALLOWED_IP" "$ALLOWED_IP"
-    set_env_var "$STACK_ENV" "WEB_PANEL_UNTIL" "$UNTIL_STR"
-else
-    write_nginx_web_access "closed" "any"
-    reload_nginx_container
-    set_env_var "$STACK_ENV" "WEB_PANEL_STATE" "closed"
-    set_env_var "$STACK_ENV" "WEB_PANEL_ALLOWED_IP" "any"
-    set_env_var "$STACK_ENV" "WEB_PANEL_UNTIL" "closed"
-fi
-REMOTE_WEB
-    fi
 }
 
 menu_web_toggle() {
